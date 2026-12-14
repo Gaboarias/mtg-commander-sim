@@ -320,6 +320,23 @@ def _next_uid() -> int:
     return _UID
 
 
+class LoyaltyX(int):
+    """Coste de lealtad "−X" (vale 0 en comparaciones; `activate_loyalty` le pide X)."""
+    is_x = True
+
+    def __new__(cls):
+        return super().__new__(cls, 0)
+
+    def __repr__(self):
+        return "-X"
+
+    def __format__(self, spec):
+        return "-X"
+
+    def __deepcopy__(self, memo):
+        return self
+
+
 class Permanent:
     def __init__(self, card: Card, controller: "Player", is_token: bool = False):
         self.card = card
@@ -505,6 +522,9 @@ class Permanent:
         dv = getattr(self.card, "devotion_req", None)
         if dv and self.controller is not None and self.controller.devotion(dv[0]) < dv[1]:
             return False                 # dioses de Theros: no es criatura sin devoción
+        _nci = getattr(self.card, "noncreature_if", None)
+        if _nci is not None and self.game is not None and not self.abilities_off() and _nci(self.game, self):
+            return False                 # "~ isn't a creature unless/as long as …" (Arvinox, Warring Triad)
         if getattr(self.card, "impending_n", 0) and getattr(self, "_impending", False) \
                 and self.counters.get("time", 0) > 0:
             return False                 # impending: todavía no es criatura
@@ -588,6 +608,9 @@ class Permanent:
         if self.abilities_off():
             return set()
         q = set(getattr(self.card, "prot_from", ()) or ())
+        _dpf = getattr(self.card, "dyn_prot", None)
+        if _dpf is not None and self.game is not None:
+            q |= set(_dpf(self.game, self) or ())    # protección condicional (Cairn Wanderer)
         q |= set(getattr(self, "_temp_prot", None) or ()) if getattr(self, "_temp_prot_turn", None) == getattr(
             self.game, "turn", None) else set()
         if self.controller is not None and self.is_creature():
@@ -706,6 +729,8 @@ class _GYList(list):
                     continue
                 if kind == "creature" and not c.is_creature():
                     continue
+                if callable(kind) and not kind(c):
+                    continue                 # reemplazo con predicado propio (Abandoned Sarcophagus)
                 return True
         return False
 
@@ -733,6 +758,9 @@ class _GYList(list):
         o = self.owner
         if o is not None and cs:
             o.__dict__.setdefault("_gy_left_pending", []).extend(c for c in cs if hasattr(c, "types"))
+            for c in cs:
+                if hasattr(c, "__dict__"):
+                    c.__dict__["_just_left_gy"] = True     # "enters from a graveyard" (lo consume la entrada)
 
     def remove(self, c):
         if c in self:
@@ -758,7 +786,53 @@ class _GYList(list):
         return (_GYList, (self.owner, list(self)))
 
 
+class _ExileList(list):
+    """Exilio que anota cada carta que llega ("note the mana value of each card as it's put
+    into exile", Bell Borca): `game._exiled_log` = [(turno, secuencia, carta)]."""
+    __slots__ = ("owner",)
+
+    def __init__(self, owner, items=()):
+        super().__init__(items)
+        self.owner = owner
+
+    def _note(self, cs):
+        g = self.owner.__dict__.get("_game") if self.owner is not None else None
+        if g is None or not getattr(g, "_track_exile", False):
+            return
+        log = g.__dict__.setdefault("_exiled_log", [])
+        for c in cs:
+            if hasattr(c, "types"):
+                g._exile_seq = getattr(g, "_exile_seq", 0) + 1
+                log.append((g.turn, g._exile_seq, c))
+        if len(log) > 400:
+            del log[:-200]
+
+    def append(self, c):
+        super().append(c)
+        self._note([c])
+
+    def insert(self, i, c):
+        super().insert(i, c)
+        self._note([c])
+
+    def extend(self, cs):
+        cs = list(cs)
+        super().extend(cs)
+        self._note(cs)
+
+    def __reduce_ex__(self, proto):
+        return (_ExileList, (self.owner, list(self)))
+
+
 class Player:
+    @property
+    def exile(self):
+        return self.__dict__["_ex"]
+
+    @exile.setter
+    def exile(self, v):
+        self.__dict__["_ex"] = v if isinstance(v, _ExileList) and v.owner is self else _ExileList(self, v or ())
+
     @property
     def graveyard(self):
         return self.__dict__["_gy"]
@@ -871,7 +945,8 @@ class Player:
             if getattr(game, "_any_draw_lock", False) and game._draw_locked(self):
                 return
             if not self.library:
-                self.lost = True     # perder por deckout
+                if not game.lose_replaced(self):
+                    self.lost = True     # perder por deckout
                 return
             drawn = self.library.pop()
             self.hand.append(drawn)
@@ -1325,7 +1400,7 @@ class StackObject:
 class Game:
     SELF_SCOPED = {"upkeep", "end_step", "draw", "landfall", "cast", "begin_combat",
                    "gain_life", "token_created", "cards_exiled", "main2", "scry", "surveil",
-                   "ring_tempts", "you_attack", "main1", "discarded", "crime"}
+                   "ring_tempts", "you_attack", "main1", "discarded", "crime", "land_from_exile"}
     # descripción amigable de cada evento, para el resumen de habilidades
     EVENT_KIND = {
         "etb": "cuando algo entra al campo", "landfall": "al jugar una tierra",
@@ -1669,7 +1744,7 @@ class Game:
         if pw:
             _la, texts = pm.loyalty_abils()
             for i, (cost, _eff) in enumerate(_la):
-                loy_abils.append({"i": i, "cost": cost,
+                loy_abils.append({"i": i, "cost": "-X" if getattr(cost, "is_x", False) else cost,
                                   "text": texts[i] if i < len(texts) else ""})
         return {
             "uid": pm.uid,
@@ -2617,6 +2692,10 @@ class Game:
             return None
         perm = Permanent(card, player, is_token=is_token)
         perm.game = self
+        perm._from_gy = (not is_token) and bool(card.__dict__.pop("_just_left_gy", False))
+        _oeo = None if is_token else card.__dict__.pop("_on_enter_once", None)
+        if _oeo is not None:
+            _oeo(self, perm)                  # "if you do, it gains …" (permiso que la lanzó)
         # Blind Obedience: artefactos y criaturas de los rivales entran girados
         if ({"artifact", "creature"} & set(card.types)) and any(
                 getattr(pm.card, "opp_enter_tapped", False) and not pm.abilities_off()
@@ -3068,8 +3147,19 @@ class Game:
             owner.command.append(card)
             self.log(f"{card.name} vuelve a la zona de mando")
         else:
-            ctrl.exile.append(card)
+            self.owner_of(card, ctrl).exile.append(card)
         return True
+
+    def owner_of(self, card, default=None):
+        """Dueño de una carta que puede estar bajo el control de otro (`_owner_pl` = nombre del
+        dueño, puesto por los efectos que la ponen en juego/la lanzan "under your control"; un
+        nombre y no el Player para no arrastrar el juego entero al copiar la carta). Sin marca:
+        `default`."""
+        nm = card.__dict__.get("_owner_pl") if hasattr(card, "__dict__") else None
+        if nm is None:
+            return default
+        o = next((x for x in self.players if x.name == nm), None)
+        return o if o is not None and not o.lost else default
 
     _SAC_REASONS = ("sacrif", "bargain", "casualty", "aniquilador", "exploit", "emerge",
                     "blitz", "fin de turno", "mantenimiento impago", "sin tierra requerida",
@@ -3113,7 +3203,14 @@ class Game:
         # "muere" = una CRIATURA va del campo al cementerio. Antes se emitía también
         # para artefactos/fichas no-criatura (sacrificar una Treasure disparaba a
         # los aristócratas) y para criaturas exiliadas por un reemplazo.
-        exiled_instead = perm.card.is_creature() and (
+        _lx = bool(perm.__dict__.get("_leave_exile")) or \
+            perm.__dict__.get("_die_exile_turn") == self.turn   # "… exile it instead" (Chandra −X)
+        # "if a permanent you control would be put into a graveyard from the battlefield this turn,
+        # exile it instead" (Cosmic Intervention): `ctrl._bf_gy_exile` = (turno, fn(game, carta, dueño))
+        _bge = ctrl.__dict__.get("_bf_gy_exile")
+        _bge = _bge[1] if _bge and _bge[0] == self.turn else None
+        _lx = _lx or _bge is not None
+        exiled_instead = _lx or perm.card.is_creature() and (
             self._dies_to_exile(perm) or perm.counters.get("finality"))
         dies = perm.is_creature() and not exiled_instead
         ctrl.left_turn = self.turn            # revolt: un permanente tuyo dejó el campo
@@ -3161,6 +3258,9 @@ class Game:
                     source=perm, label=f"death-self:{perm.name}", kind="trigger"))
         if not exiled_instead:
             self._push_self_trigger(perm, "self_to_gy", "va al cementerio")
+            # "whenever a/another <permanente> is put into a graveyard from the battlefield" (también
+            # fichas y no-criaturas; `player` = quien lo controlaba)
+            self.emit("bf_to_gy", player=ctrl, perm=perm)
         for owner, heff in (getattr(perm, "_haunted_by", None) or []):
             self.log(f"Muere {perm.name}: se dispara su fantasma (haunt)")
             self._run_fx("haunt", lambda _e=heff, _o=owner: _e(self, _o))
@@ -3176,10 +3276,14 @@ class Game:
             return
         # reemplazo "si moriría, exíliala en su lugar" (odio de cementerio) o
         # contador de finalidad (finality counter): se exilia en vez de ir al GY.
-        if perm.card.is_creature() and (self._dies_to_exile(perm)
-                                        or perm.counters.get("finality")):
-            ctrl.exile.append(getattr(perm.card, "_real", None) or perm.card)
+        _gyo = self.owner_of(getattr(perm.card, "_real", None) or perm.card, ctrl)
+        if _lx or perm.card.is_creature() and (self._dies_to_exile(perm)
+                                               or perm.counters.get("finality")):
+            _xc = getattr(perm.card, "_real", None) or perm.card
+            _gyo.exile.append(_xc)
             self.log(f"{perm.name} es exiliada en vez de ir al cementerio")
+            if _bge is not None:
+                _bge(self, _xc, _gyo)
             return
         card = perm.card
         extra_cards = []
@@ -3190,9 +3294,9 @@ class Game:
             card = card._real
         for x in extra_cards:                         # el resto de la pila mutada
             ctrl.graveyard.append(x)
-        ctrl.graveyard.append(card)
+        _gyo.graveyard.append(card)
         card._left_bf_turn = self.turn          # "whenever a permanent you control is put into a graveyard"
-        self.emit("to_graveyard", player=ctrl, card=card)
+        self.emit("to_graveyard", player=_gyo, card=card)
         if getattr(perm, "_earthbent", False) and card in ctrl.graveyard:
             ctrl.graveyard.remove(card)
             np = self.move_to_battlefield(card, ctrl)
@@ -3567,6 +3671,12 @@ class Game:
             if combat and src_perm and self.temp_triggers:
                 self.emit("tmp_cdmg_player", source=source, defender=target, amount=amount)
             if combat and src_perm:
+                for _gcb in self.gained_triggers(source, "combat_damage_to_player"):
+                    self.stack.append(StackObject(
+                        source.controller,
+                        (lambda g, _cb=_gcb, _p=source, _t=target, _n=amount:
+                         g._run_trigger(_cb, _p, {"defender": _t, "amount": _n})),
+                        source=source, label=f"cdmg:{source.name}"))
                 cb = source.card.triggers.get("combat_damage_to_player")
                 if cb:
                     self.stack.append(StackObject(
@@ -3742,6 +3852,16 @@ class Game:
                     counts = [sum(1 for x in pl.battlefield if getattr(x, "_sector", None) == k) for k in range(3)]
                     pm._sector = counts.index(min(counts))
 
+    def lose_replaced(self, p) -> bool:
+        """"If you would lose the game, instead …" (The Golden Throne): un permanente de `p` con
+        `lose_replace(game, player, perm)` reemplaza la derrota. True si la reemplazó."""
+        for pm in list(p.battlefield):
+            fn = getattr(pm.card, "lose_replace", None)
+            if fn is not None and not pm.abilities_off():
+                fn(self, p, pm)
+                return True
+        return False
+
     def _flush_gy_left(self):
         """Emite 'leaves_graveyard' por cada jugador con salidas del cementerio que
         ningún efecto avisó (una vez por tanda: 'one or more cards')."""
@@ -3790,6 +3910,10 @@ class Game:
                                         and not pm.abilities_off() for pm in p.battlefield)
                 if _cant:
                     continue                      # Platinum Angel: no puede perder
+                if ((p.life <= 0 and not _life_ok) or p.poison >= 10
+                        or any(v >= 21 for v in p.cmdr_damage.values())) and self.lose_replaced(p):
+                    changed = True
+                    continue
                 if (p.life <= 0 and not _life_ok) or p.poison >= 10:
                     p.lost = True
                     changed = True
@@ -4556,13 +4680,23 @@ class Game:
                 st["commander_turn"] = self.turn
         # Storm: copias = hechizos ya lanzados este turno ANTES de este.
         # Replicate: copias = pagos extra ya calculados arriba. Ambas repiten efecto.
-        storm_copies = self.spells_this_turn if (getattr(card, "tags", set())
-                                                 and "storm" in card.tags) else 0
+        _gst = player.__dict__.get("_storm_next")        # "the next instant or sorcery spell you cast
+        _gst = _gst == self.turn and bool({"instant", "sorcery"} & card.types)   # this turn has storm"
+        if _gst:
+            player._storm_next = None
+        storm_copies = self.spells_this_turn if ((getattr(card, "tags", set())
+                                                  and "storm" in card.tags) or _gst) else 0
         storm_copies += getattr(card, "_replicate_copies", 0) or 0
         storm_copies += 1 if getattr(card, "_casualty_copy", False) else 0
         storm_copies += 1 if getattr(card, "_conspired", False) else 0
         self.spells_this_turn += 1
         card._cast_turn = self.turn
+        card._cast_from = getattr(card, "_cast_zone", None) or ("hand" if card in player.hand else None)
+        card.__dict__.pop("_just_left_gy", None)          # lanzada: ya no "entra desde un cementerio"
+        _cl = getattr(player, "_cast_log", None)      # "your first instant or sorcery spell each turn"
+        if not _cl or _cl[0] != self.turn:
+            _cl = player._cast_log = (self.turn, [])
+        _cl[1].append(card)
         player.spells_cast_turn = getattr(player, "spells_cast_turn", 0) + 1
         if "artifact" in card.types or "legendary" in card.supertypes or "saga" in {x.lower() for x in card.subtypes}:
             player._historic_turn = self.turn
@@ -4700,11 +4834,14 @@ class Game:
                     player.exile.append(card)
                     g.rebound.append((player, card))
                     g.log(f"{card.name} se exilia (rebound): se relanza en el próximo mantenimiento")
+                # una COPIA lanzada ("cast a copy of …") deja de existir al resolverse
+                elif getattr(card, "_copy_spell", False):
+                    pass
                 # Flashback/escape: al dejar la pila va al exilio (aunque la
                 # resolución ocurra después de una pausa de reacción del humano).
                 elif getattr(card, "_exile_after_cast", False):
                     card._exile_after_cast = False
-                    player.exile.append(card)
+                    g.owner_of(card, player).exile.append(card)
                     g.log(f"{card.name} se exilia tras lanzarse desde el cementerio")
                 elif getattr(card, "_shuffle_after_cast", False):   # "shuffle ~ into its owner's library"
                     card._shuffle_after_cast = False
@@ -4715,14 +4852,15 @@ class Game:
                     player.hand.append(card)
                     g.log(f"{card.name} vuelve a la mano (buyback)")
                 else:
-                    player.graveyard.append(card)
-                    g.emit("to_graveyard", player=player, card=card)
+                    _gyo = g.owner_of(card, player)
+                    _gyo.graveyard.append(card)
+                    g.emit("to_graveyard", player=_gyo, card=card)
                     # haunt (hechizo): tras resolver se exilia rondando una criatura
                     if getattr(card, "haunt_effect", None) is not None:
                         g._haunt(player, card, card.haunt_effect)
             else:
                 card._resolving_cast = True
-                g.move_to_battlefield(card, player)
+                g.move_to_battlefield(card, player, is_token=bool(getattr(card, "_copy_spell", False)))
                 card._resolving_cast = False
 
         spell_obj = StackObject(player, _resolve, source=card, targets=targets,
@@ -4883,6 +5021,16 @@ class Game:
         k = "__x_" + event
         return any(k in (pm.card.triggers or {}) for pl in self.players for pm in pl.battlefield)
 
+    def gained_triggers(self, perm, key) -> list:
+        """Disparos GANADOS por un permanente concreto ("it gains 'When this permanent is put
+        into a graveyard…'", "until end of turn, creatures you control gain 'Whenever this
+        creature deals combat damage…'"): `perm._gained_triggers` = [(clave, fn, hasta_turno|None)]."""
+        out = []
+        for e in perm.__dict__.get("_gained_triggers") or ():
+            if e[0] == key and (e[2] is None or e[2] >= self.turn):
+                out.append(e[1])
+        return out
+
     def _push_self_trigger(self, perm, key, label, **kw):
         """Encola el disparo `key` del propio permanente (enrage, inspired,
         heroic, battalion…). El callback recibe (game, perm, **kw)."""
@@ -4893,6 +5041,11 @@ class Game:
                 (lambda g, _cb=cb, _p=perm, _kw=kw: g._run_trigger(_cb, _p, _kw)),
                 source=perm, label=f"{key}:{perm.name}", kind="trigger", perm=perm))
             self.note_ability(perm.card, label, controller=perm.controller)
+        for gcb in self.gained_triggers(perm, key):
+            self.stack.append(StackObject(
+                perm.controller,
+                (lambda g, _cb=gcb, _p=perm, _kw=kw: g._run_trigger(_cb, _p, _kw)),
+                source=perm, label=f"{key}:{perm.name}", kind="trigger", perm=perm))
         # "whenever ENCHANTED/EQUIPPED creature blocks / is dealt damage / becomes
         # tapped …": el disparo vive en el aura/equipo anexado (clave "ench_<key>")
         if key in ("blocks", "becomes_blocked", "dealt_damage", "becomes_tapped"):
@@ -4941,18 +5094,20 @@ class Game:
             self.log(f"{card.name} no puede ser contrarrestado")
             return False
         self.stack.remove(obj)
-        if card is None or card.is_land() or str(getattr(obj, "label", "")).startswith("copy:"):
+        if card is None or card.is_land() or str(getattr(obj, "label", "")).startswith("copy:") \
+                or getattr(card, "_copy_spell", False):
             return True
         ctrl = obj.controller
+        _own = self.owner_of(card, ctrl)
         if getattr(card, "_exile_after_cast", False):
             card._exile_after_cast = False
-            ctrl.exile.append(card)
+            _own.exile.append(card)
         elif self.commander_owner(card) is not None:
             self.commander_owner(card).command.append(card)
             self.log(f"{card.name} vuelve a la zona de mando")
         else:
-            ctrl.graveyard.append(card)
-            self.emit("to_graveyard", player=ctrl, card=card)
+            _own.graveyard.append(card)
+            self.emit("to_graveyard", player=_own, card=card)
         return True
 
     def _respond_order(self):
@@ -5021,7 +5176,7 @@ class Game:
         finally:
             self._in_priority = False
 
-    def activate_loyalty(self, perm: Permanent, index: int) -> bool:
+    def activate_loyalty(self, perm: Permanent, index: int, x=None) -> bool:
         """Activa una habilidad de lealtad (P2.3). Una por turno. `index`
         selecciona la habilidad en card.loyalty_abilities = ((coste, efecto),..)
         con coste +N (sube) o -N (baja, exige lealtad suficiente)."""
@@ -5039,6 +5194,14 @@ class Game:
         cost, eff = abilities[index]
         perm._last_loy_eff = eff             # Rowan's Talent: "copy that ability"
         loy = perm.counters.get("loyalty", 0)
+        if getattr(cost, "is_x", False):
+            # "−X: …": X lo elige quien activa (el bot: `eff._x_auto`); el efecto lo lee en perm._loy_x
+            if x is None:
+                _xa = getattr(eff, "_x_auto", None)
+                x = _xa(self, perm.controller, perm) if _xa is not None else 0
+            x = max(0, min(int(x), loy))
+            perm._loy_x = x
+            cost = -x
         if cost < 0 and loy + cost < 0:
             return False
         # el coste de lealtad se paga al activar (una por turno), pero el EFECTO
@@ -5132,6 +5295,13 @@ class Game:
                 _xsrc = max(_pool, key=lambda pm: sum(v for v in pm.counters.values() if v > 0), default=None)
             if _xsrc is None or xv < 1:
                 return False
+        if ab.get("x_free"):
+            # X que no es maná ("Sacrifice X other creatures"): el humano lo elige; el bot usa x_auto
+            _mx = ab["x_free"](self, perm)
+            xv = min(_mx, int(x)) if x else (ab["x_auto"](self, perm) if ab.get("x_auto") else _mx)
+            if xv < 1:
+                return False
+            self._ability_x = xv
         pay_cost = Cost(base_cost.generic + xv, base_cost.pips) if (xv and base_cost and ab.get("x_cost")) else base_cost
         _red, _floor1 = 0, False
         for _pm in ctrl.battlefield:
@@ -5201,7 +5371,11 @@ class Game:
         _eng = ab.get("energy") or 0
         if _eng and getattr(ctrl, "energy", 0) < _eng:
             return False   # sin energía suficiente
+        if ab.get("can") is not None and not ab["can"](self, perm):
+            return False   # coste no-maná propio impagable (exiliar del cementerio, etc.)
         ctrl.pay(pay_cost, exclude=excl)
+        if ab.get("pay") is not None:
+            ab["pay"](self, perm)        # paga ese coste no-maná (parte del coste: antes de la pila)
         for tv in tap_victims:
             tv.tapped = True
         if _xsrc is not None:
@@ -5817,6 +5991,8 @@ class Game:
             p.hand.remove(pick)
             self.log(f"{p.name} descarta {pick.name} ({m})")
             self.discard_card(p, pick)
+        if gp.get("grant"):
+            return self._play_gy_granted(p, card, gp, cost, targets, chosen_modes, _discard_for_play)
         if m == "aftermath":
             # secuela: se lanza SÓLO desde el cementerio, resuelve su efecto y exilia.
             if cost is not None:
@@ -5921,6 +6097,77 @@ class Game:
         self.sba()
         return True
 
+    def _play_gy_granted(self, p, card, gp, cost, targets, chosen_modes, discard_fn) -> bool:
+        """Jugar desde el cementerio con un permiso de `gy_play` con "grant": True (Karador,
+        Muldrotha, Kess, Eye of Duskmantle, Squee…). Las tierras se JUEGAN (usan la jugada de
+        tierra del turno); todo lo demás se LANZA de verdad (pila, disparos de lanzar).
+        Claves: "land", "life_cost" (paga vida en vez de maná), "exile_other" (n, pred) coste
+        adicional, "ai" (fn: el bot decide si conviene), "on_play" (fn tras jugarla)."""
+        _ai = gp.get("ai")
+        if _ai is not None and p is not getattr(self, "interactive_human", None):
+            try:
+                if not _ai(self, p, card):
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
+        if gp.get("land") or card.is_land():
+            if not card.is_land() or p.lands_played >= self.land_limit(p) or self.ap() is not p or self.stack:
+                return False
+            p.graveyard.remove(card)
+            self.emit("leaves_graveyard", player=p, card=card)
+            self.play_land(p, card)
+            if gp.get("on_play"):
+                gp["on_play"](self, p, card)
+            self.sba()
+            return True
+        lc = gp.get("life_cost")
+        if lc is not None and p.life < lc:
+            return False
+        xo = gp.get("exile_other")
+        pool = []
+        if xo:
+            pool = [c for c in p.graveyard if c is not card and (xo[1] is None or xo[1](c))]
+            if len(pool) < xo[0]:
+                return False
+        discard_fn()
+        p.graveyard.remove(card)
+        if xo:
+            for x in sorted(pool, key=lambda c: (c.is_creature(), _cmc_card(c)))[:xo[0]]:
+                if x in p.graveyard:
+                    p.graveyard.remove(x)
+                    p.exile.append(x)
+            self.log(f"{p.name} exilia {xo[0]} carta(s) de su cementerio (coste adicional)")
+        if lc:
+            p.life -= lc
+            self.log(f"{p.name} paga {lc} de vida para lanzar {card.name}")
+        orig = card.cost
+        card._exile_after_cast = gp.get("after") == "exile"
+        card._cast_zone = "graveyard"
+        if gp.get("on_play"):
+            gp["on_play"](self, p, card)      # "once each turn": se marca al lanzarla
+        ok = False
+        try:
+            card.cost = Cost(0, ()) if lc is not None else cost
+            ok = self.cast(p, card, targets=targets, chosen_modes=chosen_modes)
+        except ReactionPause:
+            ok = True
+            raise
+        finally:
+            card.cost = orig
+            card._cast_zone = None
+            if ok is False:
+                card._exile_after_cast = False
+                card.__dict__.pop("_on_enter_once", None)
+                if gp.get("on_undo"):
+                    gp["on_undo"](self, p, card)
+                if card not in p.graveyard:
+                    p.graveyard.append(card)
+        if ok is False:
+            return False
+        self.emit("leaves_graveyard", player=p, card=card)
+        self.sba()
+        return True
+
     def life_cost(self, p, ab) -> int:
         """Vida a pagar por una habilidad: número fijo o 'cmd_colors' (War Room: tantos como
         colores de tu identidad de comandante)."""
@@ -5949,6 +6196,17 @@ class Game:
         if {"instant", "sorcery"} & card.types and card.cost is not None and any(
                 getattr(pm.card, "grant_flashback", False) and not pm.abilities_off() for pm in p.battlefield):
             return {"mode": "flashback", "cost": card.cost, "after": "exile"}
+        # permisos ESTÁTICOS de un permanente ("you may cast creature spells from your graveyard",
+        # "you may play lands from your graveyard"…): `gy_cast_grant(game, player, card, perm)` -> gp | None
+        for pm in list(p.battlefield):
+            _gf = getattr(pm.card, "gy_cast_grant", None)
+            if _gf is not None and not pm.abilities_off():
+                try:
+                    _g = _gf(self, p, card, pm)
+                except Exception:  # noqa: BLE001
+                    _g = None
+                if _g:
+                    return _g
         return {}
 
     # Patron cycle (Patron of the Nezumi…): "<Tipo> offering" — lanzar en cualquier momento
@@ -6004,6 +6262,14 @@ class Game:
         cost = getattr(card, "_play_cost", None) or card.cost
         if cost is not None and not p.can_pay(cost):
             return False
+        # permiso condicionado ("during your turn, if …", "one spell this way each turn") y
+        # coste en vida en vez de maná (Xander's Pact, Nashi)
+        _epc = getattr(card, "_ep_cond", None)
+        if _epc is not None and not _epc(self, p, card):
+            return False
+        _epl = getattr(card, "_ep_life", None)
+        if _epl is not None and not card.is_land() and p.life < _epl:
+            return False
 
         def _take_from_gy():
             if _src is not None and card in _src.graveyard:
@@ -6020,6 +6286,8 @@ class Game:
             p.exile_play.remove(card)
             _take_from_gy()
             self.play_land(p, card)
+            self._ep_done(p, card)
+            self.emit("land_from_exile", player=p, card=card)   # "whenever you play a land from exile"
             self.sba()
             return True
         # sacarla del exilio ANTES de lanzar: si cast() pausa por una reacción
@@ -6028,37 +6296,73 @@ class Game:
         _take_from_gy()
         orig = card.cost
         ok = False
+        if _epl:
+            p.life -= _epl
+            self.log(f"{p.name} paga {_epl} de vida para lanzar {card.name}")
+        _was_zone = getattr(card, "_cast_zone", None)
+        if _src is None:
+            card._cast_zone = "exile"
+        _ep_snap = {k: card.__dict__.get(k) for k in ("_ep_cond", "_ep_life", "_ep_on_play", "_ep_until",
+                                                        "_ep_owner", "_play_cost")}
         try:
             card.cost = cost
             ok = self.cast(p, card, targets=targets, chosen_modes=chosen_modes)
         except ReactionPause:
             ok = True
+            self._ep_done(p, card, _ep_snap)
             raise
         finally:
             card.cost = orig
+            card._cast_zone = _was_zone
+            if ok is False and _epl:
+                p.life += _epl
             if ok is False and card not in p.exile_play:
                 if _src is not None:
                     _src.graveyard.append(card)         # Coram: no se lanzó, vuelve al cementerio
                     setattr(p, "_coram_spell_turn", None)
                 else:
                     p.exile_play.append(card)     # no se lanzó: vuelve al exilio
+        if ok is not False and card not in p.exile_play:
+            self._ep_done(p, card, _ep_snap)
         self.sba()
         return ok is not False
 
-    def suspend_card(self, p: "Player", card: Card) -> bool:
+    def _ep_done(self, p, card, snap=None):
+        """Tras jugar una carta desde `exile_play`: corre su `_ep_on_play` ("when they do, …",
+        "you can't cast more than one spell this way each turn") y limpia los permisos."""
+        snap = snap if snap is not None else {k: card.__dict__.get(k) for k in ("_ep_on_play",)}
+        fn = snap.get("_ep_on_play") if "_ep_on_play" in snap else card.__dict__.get("_ep_on_play")
+        for k in ("_ep_cond", "_ep_life", "_ep_on_play"):
+            card.__dict__.pop(k, None)
+        if fn is not None:
+            fn(self, p, card)
+
+    def suspend_card(self, p: "Player", card: Card, x=None) -> bool:
         """Suspende una carta de la mano: paga el coste de suspend, la exilia con N
-        contadores de tiempo. Cada mantenimiento se quita uno; a 0 se lanza gratis."""
+        contadores de tiempo. Cada mantenimiento se quita uno; a 0 se lanza gratis.
+        "Suspend X—{X}{…}. X can't be 0" (`sus["x"]`): X contadores y X maná más; `x` lo
+        elige quien suspende (sin elegir: el mayor pagable)."""
         sus = getattr(card, "suspend", None)
         if not sus or card not in p.hand:
             return False
         cost = sus["cost"]
+        n = sus["n"]
+        if sus.get("x"):
+            base = cost if cost is not None else Cost(0, ())
+            if x is None:
+                x = max(0, p.available_mana() - base.cmc)
+            x = int(x)
+            if x < 1:
+                return False                 # "X can't be 0"
+            cost = Cost(base.generic + x, base.pips)
+            n = x
         if cost is not None and not p.can_pay(cost):
             return False
         if cost is not None:
             p.pay(cost)
         p.hand.remove(card)
-        self.suspended.append({"card": card, "player": p, "n": sus["n"]})
-        self.log(f"{p.name} suspende {card.name} ({sus['n']} contadores)")
+        self.suspended.append({"card": card, "player": p, "n": n})
+        self.log(f"{p.name} suspende {card.name} ({n} contadores)")
         return True
 
     def _tick_suspended(self, p: "Player"):
@@ -6076,10 +6380,12 @@ class Game:
             orig = card.cost
             try:
                 card.cost = None                 # se lanza sin pagar su coste
+                card._cast_zone = "exile"
                 self.log(f"{p.name} lanza {card.name} desde suspensión (gratis)")
                 self.cast(p, card)
             finally:
                 card.cost = orig
+                card._cast_zone = None
             # prisa: si entró como criatura, puede atacar ya
             for pm in p.battlefield:
                 if pm.card is card:
@@ -6166,7 +6472,11 @@ class Game:
         self.log(f"{p.name} cicla {card.name}")
         _cy = getattr(p, "_cycles", None)
         p._cycles = (self.turn, (_cy[1] if _cy and _cy[0] == self.turn else 0) + 1)
-        self.discard_card(p, card)     # respeta madness
+        card._cycling_now = True       # "…and it wasn't cycled" (Abandoned Sarcophagus)
+        try:
+            self.discard_card(p, card)     # respeta madness
+        finally:
+            card._cycling_now = False
         if self._x_listen("cycled"):
             self.emit("cycled", player=p, card=card)
         p.draw(1, self)
@@ -6649,7 +6959,11 @@ class Game:
             self.log(f"{p.name} relanza {card.name} (rebound, gratis)")
             card._cast_from_hand = False
             card._exile_after_cast = False
-            ok = self._cast_with(p, card, None, targets=self._auto_targets(p, card))
+            card._cast_zone = "exile"
+            try:
+                ok = self._cast_with(p, card, None, targets=self._auto_targets(p, card))
+            finally:
+                card._cast_zone = None
             if not ok and card not in p.graveyard:
                 p.graveyard.append(card)
 
@@ -7343,8 +7657,14 @@ class Game:
         cost = ab.get("cost")
         if cost is not None and not p.can_pay(cost):
             return False
+        if ab.get("can") is not None and not ab["can"](self, p, card):
+            return False                 # coste no-maná impagable (sacrificar, devolver tierras…)
+        if ab.get("sorcery_speed") and (self.ap() is not p or self.stack):
+            return False
         if cost is not None:
             p.pay(cost)
+        if ab.get("pay") is not None:
+            ab["pay"](self, p, card)     # costes no-maná (sacrificios, girar, devolver)
         if ab.get("exile_self") and card in p.graveyard:
             p.graveyard.remove(card)
             p.exile.append(card)
@@ -7515,6 +7835,11 @@ class Game:
             for _ in range(_xat if cb else 0):
                 self.stack.append(StackObject(
                     p, (lambda g, _cb=cb, _perm=perm, _d=defender:
+                        g._run_trigger(_cb, _perm, {"defender": _d}, subject=_perm)),
+                    source=perm, label=f"attacks:{perm.name}"))
+            for _gcb in self.gained_triggers(perm, "attacks"):
+                self.stack.append(StackObject(
+                    p, (lambda g, _cb=_gcb, _perm=perm, _d=defender:
                         g._run_trigger(_cb, _perm, {"defender": _d}, subject=_perm)),
                     source=perm, label=f"attacks:{perm.name}"))
             if self.temp_triggers:
@@ -8111,6 +8436,7 @@ class Game:
                     self._opening_fx.remove(ent)
                     eff(self, pl)
         self.turns_played += 1
+        p._own_turns = getattr(p, "_own_turns", 0) + 1     # "until the end of your next turn"
         # encabezado de turno: separa visualmente los turnos en el registro
         self.log(f"‹turno› {p.name}")
         for _pl in self.players:                 # "until your next turn": se termina al empezar el turno de quien lo hizo

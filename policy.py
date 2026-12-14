@@ -476,6 +476,8 @@ class Policy:
             if used >= 3:
                 break
             for j, ab in enumerate(getattr(c, "gy_abilities", ()) or ()):
+                if ab.get("ai") is not None and not ab["ai"](game, me, c):
+                    continue             # coste no-maná que no conviene pagar (sacrificar tierras…)
                 if me.can_pay(ab.get("cost")) and game.activate_gy_ability(me, c, j):
                     used += 1
                     break
@@ -500,6 +502,10 @@ class Policy:
             for j, ab in enumerate(getattr(perm.card, "activated_abilities", ()) or ()):
                 if ab.get("mana_ab"):
                     continue            # maná flotante sin destino: el bot no lo genera suelto
+                if ab.get("ai") is not None and not ab["ai"](game, me, perm):
+                    continue            # la habilidad dice cuándo le conviene al bot
+                if ab.get("can") is not None and not ab["can"](game, perm):
+                    continue
                 # "prepared" (mecánica Prepared): sólo mientras la criatura lo esté
                 if ab.get("prepared") and not getattr(perm, "_prepared", False):
                     continue
@@ -950,6 +956,11 @@ class Policy:
         danger = sum(pm.power for o in opps for pm in o.battlefield if pm.is_creature() and not pm.tapped)
         cand = []
         for i, (cost, eff) in enumerate(abils):
+            if getattr(cost, "is_x", False):      # "−X": vale lo que el bot elegiría
+                _xa = getattr(eff, "_x_auto", None)
+                cost = -(_xa(game, me, perm) if _xa is not None else 0)
+                if cost >= 0:
+                    continue
             if loy + cost < 0:
                 continue
             txt = (texts[i] if i < len(texts) else "").lower()

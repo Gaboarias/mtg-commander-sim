@@ -372,6 +372,8 @@ def mill(game, player, n):
         if not player.library:
             break
         card = player.library.pop()
+        card._milled_turn = game.turn          # "cards … that were milled this turn" (Raul)
+        card._from_lib_turn = game.turn        # "put into a graveyard from a library this turn"
         player.graveyard.append(card)
         milled.append(card.name)
         game.emit("to_graveyard", player=player, card=card)
