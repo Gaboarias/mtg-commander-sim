@@ -823,6 +823,7 @@ def _fight_effect():
             game.log(f"{fighter.name} pelea con {_tg.name}")
             game.deal_damage(fighter, _tg, fighter.power, combat=False)
             game.deal_damage(_tg, fighter, _tg.power, combat=False)
+            game.note_fight(fighter, _tg)
             game.sba()
         cands = [(f"{c.name} {c.power}/{c.toughness}", c) for c in mine]
         _human_target_choice(game, ctrl, "etb_target",
@@ -10916,6 +10917,7 @@ def _atomic_effect(text):
                 game.deal_damage(x, y, a1)
                 game.deal_damage(y, x, a2)
                 game.log(f"{x.name} pelea con {y.name}")
+                game.note_fight(x, y)
                 game.sba()
             if ctrl is getattr(game, "interactive_human", None):
                 _choose_tgt(game, ctrl, mine, "Elegí tu criatura que pelea",
@@ -15206,6 +15208,7 @@ def _atomic_effect(text):
                 game.deal_damage(src, pm, a1)
                 game.deal_damage(pm, src, a2)
                 game.log(f"{src.name} pelea con {pm.name}")
+                game.note_fight(src, pm)
                 game.sba()
             _human_target_choice(game, ctrl, "etb_target", "Pelear con:", cands, _do,
                                  allow_none=True)

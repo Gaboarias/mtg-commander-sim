@@ -196,3 +196,206 @@ def test_curator_beastie_colorless_bonus():
     put(g, real("Curator Beastie"), me)
     pm = put(g, build("Golem", "{3}", "Artifact Creature — Golem", "", 3, 3), me)
     assert pm.counters.get("+1/+1") == 2
+
+
+def test_eye_of_doom_each_player_marks():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "B", 3, 3), ops[0])
+    m = put(g, creature("M", "G", 2, 2), me)
+    eye = put(g, real("Eye of Doom"), me)
+    assert o.counters.get("doom") == 1 and (m.counters.get("doom") or eye.counters.get("doom")) == 1
+
+
+def test_faerie_bladecrafter_once_per_damage_step():
+    g, me, ops = new_game()
+    fb = put(g, real("Faerie Bladecrafter"), me)
+    f2 = put(g, build("Pixie", "{U}", "Creature — Faerie", "Flying", 1, 1), me)
+    attack(g, me, [fb, f2], ops[0])
+    g._combat_damage([fb, f2], first_strike=False)
+    run(g)
+    assert fb.counters.get("+1/+1") == 1
+
+
+def test_fear_of_sleep_paralysis_stun_lock():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "B", 3, 3), ops[0])
+    put(g, real("Fear of Sleep Paralysis"), me)
+    assert o.tapped and o.counters.get("stun") == 1
+    g.active_index = 1
+    g.begin_turn(ops[0])
+    assert o.tapped and o.counters.get("stun") == 1
+
+
+def test_feral_ghoul_rad_on_death():
+    g, me, ops = new_game()
+    fg = put(g, real("Feral Ghoul"), me)
+    g.to_graveyard(fg, "destruida")
+    run(g)
+    assert ops[0].rad == 2
+
+
+def test_flourishing_defenses_per_counter():
+    g, me, ops = new_game()
+    put(g, real("Flourishing Defenses"), me)
+    o = put(g, creature("O", "B", 5, 5), ops[0])
+    g.add_counters(o, "-1/-1", 2)
+    run(g)
+    assert len(tokens(me, "Elf Warrior")) == 2
+
+
+def test_foe_razer_fight_counters_at_end_step():
+    g, me, ops = new_game()
+    fr = real("Foe-Razer Regent")
+    o = put(g, creature("O", "B", 1, 1), ops[0])
+    pm = put(g, fr, me)
+    assert o not in ops[0].battlefield
+    for f in list(g.delayed_end):
+        f(g)
+    assert pm.counters.get("+1/+1") == 2
+
+
+def test_garruk_relentless_transforms_at_two_loyalty():
+    g, me, ops = new_game()
+    gr = put(g, real("Garruk Relentless // Garruk, the Veil-Cursed"), me)
+    gr.counters["loyalty"] = 2
+    g.sba()
+    run(g)
+    assert "Veil-Cursed" in gr.name
+
+
+def test_gatewatch_beacon_moves_loyalty():
+    g, me, ops = new_game()
+    gb = put(g, real("Gatewatch Beacon"), me)
+    assert gb.counters.get("loyalty") == 3
+    pw = put(g, build("Walker", "{3}", "Legendary Planeswalker — Test", "+1: You gain 1 life.", loyalty="3"), me)
+    assert gb.counters.get("loyalty") == 2 and pw.counters.get("loyalty") == 4
+
+
+def test_glowing_one_rad_and_mill_life():
+    g, me, ops = new_game()
+    go = put(g, real("Glowing One"), me)
+    attack(g, me, [go], ops[0])
+    g._combat_damage([go], first_strike=False)
+    run(g)
+    assert ops[0].rad == 4
+    import cards as C
+    ops[0].library.append(build("Spell", "{1}", "Sorcery", ""))
+    l0 = me.life
+    C.mill(g, ops[0], 1)
+    run(g)
+    assert me.life == l0 + 1
+
+
+def test_gorma_counts_deaths_this_turn():
+    g, me, ops = new_game()
+    put(g, real("Gorma, the Gullet"), me)
+    a = put(g, creature("A", "G", 1, 1), me)
+    g.to_graveyard(a, "destruida")
+    run(g)
+    b = put(g, creature("B", "G", 2, 2), me)
+    assert b.counters.get("+1/+1") == 1
+
+
+def test_greater_gargadon_bot_sacrifices_tokens():
+    g, me, ops = new_game()
+    gg = real("Greater Gargadon")
+    e = g.suspend_exile(me, gg, 10)
+    import cards as C
+    for _ in range(3):
+        C.make_token(g, me, "Spirit", 1, 1)
+    me.policy._use_extra_abilities(g, me, True)
+    assert e["n"] == 7
+
+
+def test_hapatra_snake_on_minus_counters():
+    g, me, ops = new_game()
+    put(g, real("Hapatra, Vizier of Poisons"), me)
+    o = put(g, creature("O", "B", 3, 3), ops[0])
+    g._fx_controller = me
+    g.add_counters(o, "-1/-1", 1)
+    g._fx_controller = None
+    run(g)
+    assert len(tokens(me, "Snake")) == 1
+
+
+def test_haruspex_mana_from_counters():
+    g, me, ops = new_game()
+    h = put(g, real("Haruspex"), me)
+    h.summoning_sick = False
+    h.counters["+1/+1"] = 3
+    assert me.pay(Cost(0, ("R", "R", "R")))
+    assert h.counters.get("+1/+1", 0) == 0
+
+
+def test_herald_and_high_sentinels():
+    g, me, ops = new_game()
+    put(g, real("Herald of Secret Streams"), me)
+    hs = put(g, real("High Sentinels of Arashin"), me)
+    c = put(g, creature("C", "G", 2, 2), me)
+    p0 = hs.power
+    g.add_counters(c, "+1/+1", 1)
+    assert c.has("unblockable") and hs.power == p0 + 1
+
+
+def test_hungry_lynx_protection_and_rat_death():
+    g, me, ops = new_game()
+    hl = put(g, real("Hungry Lynx"), me)
+    g.emit("end_step", player=me)
+    run(g)
+    rats = tokens(ops[0], "Rat")
+    assert rats and "sub:rat" in hl.protections()
+    g.to_graveyard(rats[0], "destruida")
+    run(g)
+    assert hl.counters.get("+1/+1") == 1
+
+
+def test_incremental_blight_spreads():
+    g, me, ops = new_game()
+    a = put(g, creature("A", "B", 4, 4), ops[0])
+    b = put(g, creature("B", "B", 4, 4), ops[0])
+    c = put(g, creature("C", "B", 4, 5), ops[0])
+    ib = real("Incremental Blight")
+    ib.on_cast_resolve(g, me, [a, b, c])
+    run(g)
+    assert sorted(x.counters.get("-1/-1", 0) for x in (a, b, c)) == [1, 2, 3] and c.counters["-1/-1"] == 3
+
+
+def test_kalitas_exiles_and_makes_zombie():
+    g, me, ops = new_game()
+    put(g, real("Kalitas, Traitor of Ghet"), me)
+    o = put(g, creature("O", "B", 2, 2), ops[0])
+    g.destroy(o, "destruida")
+    run(g)
+    assert any(c.name == "O" for c in ops[0].exile) and len(tokens(me, "Zombie")) == 1
+
+
+def test_kang_prime_suspends_top_nonland():
+    g, me, ops = new_game()
+    me.library.append(build("Bolt", "{R}", "Instant", "Bolt deals 3 damage to any target."))
+    put(g, real("Kang Prime"), me)
+    assert any(e["card"].name == "Bolt" and e["n"] == 2 for e in g.suspended)
+
+
+def test_krang_second_draw_and_leela():
+    g, me, ops = new_game()
+    kr = put(g, real("Krang, the All-Powerful"), me)
+    le = put(g, real("Leela, Sevateem Warrior"), me)
+    ops[0].draw(2, g)
+    run(g)
+    assert kr.counters.get("+1/+1") == 2       # dispara dos veces (robar con Krang)
+    assert le.counters.get("+1/+1") == 4       # también duplicado por Krang
+
+
+def test_lathiel_distributes_gained_life():
+    g, me, ops = new_game()
+    put(g, real("Lathiel, the Bounteous Dawn"), me)
+    c = put(g, creature("C", "G", 2, 2), me)
+    g.gain_life(me, 3)
+    g.emit("each_end_step", active=me)
+    run(g)
+    assert c.counters.get("+1/+1") == 3
+
+
+def test_legolas_evasion_flag():
+    lg = real("Legolas Greenleaf")
+    assert lg.unblock_power_le == 2

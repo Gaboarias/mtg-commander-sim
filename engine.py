@@ -113,6 +113,8 @@ def prot_matches(quals, src) -> bool:
             return True
         if q in _PROT_TYPES and _PROT_TYPES[q] in types:
             return True
+        if q.startswith("sub:") and q[4:] in {x.lower() for x in (getattr(card, "subtypes", ()) or ())}:
+            return True                  # "protection from Rats" (subtipo)
     return False
 
 
@@ -614,6 +616,9 @@ class Permanent:
                 t = getattr(pm, "_prot_grant", None)
                 if t and not pm.abilities_off():
                     q.add(t)
+                _pk = getattr(pm.card, "prot_grant_kind", None)     # "Cats you control have protection from Rats"
+                if _pk and not pm.abilities_off() and _pk[0](self):
+                    q |= set(_pk[1])
         return q
 
     def loyalty_abils(self):
@@ -923,6 +928,11 @@ class Player:
             # `count` = cuantas cartas van robadas este turno (para efectos como
             # el drenaje de Kang, que mira la SEGUNDA carta robada del turno).
             game.emit("draw", player=self, count=self.draws_this_turn)
+            if game.listens("any_draw"):         # "whenever a player draws their second card each turn"
+                _dsf = getattr(game, "_draw_step_of", None) is self and not getattr(self, "_dstep_drew", False)
+                if getattr(game, "_draw_step_of", None) is self:
+                    self._dstep_drew = True
+                game.emit("any_draw", player=self, count=self.draws_this_turn, step_first=_dsf)
             # evento sin scope para "whenever an opponent draws a card" (Smothering
             # Tithe): se despacha a los permanentes de TODOS; el callback filtra.
             game.emit("opp_draw", drawer=self)
@@ -2154,6 +2164,9 @@ class Game:
                     inner["subject"] = kw["perm"]
                 # Teysa / Drivnod: los disparos por muerte se disparan otra vez
                 copies = 1 + (self._death_extra(pl) if event == "death" else 0)
+                if event in ("draw", "opp_draw", "any_draw"):   # Krang: los disparos por robar, una vez más
+                    copies += sum(getattr(x.card, "draw_trigger_extra", 0) or 0 for x in pl.battlefield
+                                  if not x.abilities_off())
                 if event == "cast" and who is pl and {"instant", "sorcery"} & set(getattr(kw.get("card"), "types", ())) \
                         and any(getattr(x.card, "veyran", False) and not x.abilities_off() for x in pl.battlefield):
                     copies += 1                  # Veyran: los disparos por lanzar instantáneo/conjuro, x2
@@ -2526,11 +2539,14 @@ class Game:
         for pl in self.players:
             for pm in pl.battlefield:
                 scope = getattr(pm.card, "die_exile", None)
-                if scope == "all":
-                    return True
-                if scope == "you" and perm.controller is pm.controller:
-                    return True
-                if scope == "opp" and perm.controller is not pm.controller:
+                if not scope:
+                    continue
+                _dif = getattr(pm.card, "die_exile_if", None)      # "if a NONTOKEN creature would die"
+                if _dif is not None and (pm.abilities_off() or not _dif(perm)):
+                    continue
+                if scope == "all" or (scope == "you" and perm.controller is pm.controller) or \
+                        (scope == "opp" and perm.controller is not pm.controller):
+                    self._die_exile_src = pm
                     return True
         return False
 
@@ -2588,6 +2604,19 @@ class Game:
             c._milled_turn = self.turn
         if cards_ and self.listens("milled"):
             self.emit("milled", player=player, cards=list(cards_))
+
+    def note_fight(self, a, b):
+        """Registra una pelea entre `a` y `b` (después del daño): emite 'fights' por cada
+        criatura que pelea ("whenever a creature you control fights")."""
+        if self.listens("fights"):
+            for x, y in ((a, b), (b, a)):
+                if isinstance(x, Permanent):
+                    self.emit("fights", perm=x, other=y)
+
+    def note_hand_exiled(self, player, cards_):
+        """Cartas puestas en el exilio desde la mano de `player` (suspender, predecir…)."""
+        if cards_ and self.listens("hand_exiled"):
+            self.emit("hand_exiled", player=player, cards=list(cards_))
 
     def listens(self, event) -> bool:
         """¿Algún permanente en juego tiene un disparo para `event`? (evita recorrer la
@@ -3159,6 +3188,8 @@ class Game:
             self.nonland_left_turn = self.turn
         self.emit("leave", perm=perm)
         self.emit("other_leaves", perm=perm)
+        if self.listens("perm_exiled"):        # "whenever a creature is exiled from the battlefield"
+            self.emit("perm_exiled", perm=perm, by=getattr(self, "_fx_controller", None))
         if perm.is_token:
             return True
         card = perm.card
@@ -3229,6 +3260,8 @@ class Game:
                 self._deaths_turn, self.deaths_count = self.turn, 0
             self.deaths_count += 1
             ctrl.cr_died_turn = self.turn      # "if a creature died under your control this turn"
+            _dn = getattr(ctrl, "_died_n", None)
+            ctrl._died_n = (self.turn, (_dn[1] if _dn and _dn[0] == self.turn else 0) + 1)
             _dk = getattr(ctrl, "_died_kinds", None)
             if not _dk or _dk[0] != self.turn:
                 _dk = ctrl._died_kinds = (self.turn, set())
@@ -3283,8 +3316,13 @@ class Game:
         # contador de finalidad (finality counter): se exilia en vez de ir al GY.
         if perm.card.is_creature() and (self._dies_to_exile(perm)
                                         or perm.counters.get("finality")):
-            ctrl.exile.append(getattr(perm.card, "_real", None) or perm.card)
+            _xc = getattr(perm.card, "_real", None) or perm.card
+            ctrl.exile.append(_xc)
             self.log(f"{perm.name} es exiliada en vez de ir al cementerio")
+            _dsrc = getattr(self, "_die_exile_src", None)
+            _dfx = getattr(getattr(_dsrc, "card", None), "die_exile_fx", None)
+            if _dfx is not None and not perm.counters.get("finality"):
+                _dfx(self, _dsrc, perm, _xc)      # Kalitas: ficha Zombie; Rayami: contador de sangre…
             return
         card = perm.card
         extra_cards = []
@@ -3668,6 +3706,10 @@ class Game:
                 for o in self.opponents(source.controller):
                     o.life -= 3
                 self.log("El Anillo: cada rival pierde 3 vida")
+            if combat and src_perm:
+                source._last_cdmg = ((self.turn, getattr(self, "_dmg_step", 0)), target, amount)
+                if self.listens("any_cdmg_player"):   # "whenever one or more <X> you control deal combat damage"
+                    self.emit("any_cdmg_player", source=source, defender=target, amount=amount)
             # disparo "cuando ~ hace daño de combate a un jugador"
             if combat and src_perm and self.temp_triggers:
                 self.emit("tmp_cdmg_player", source=source, defender=target, amount=amount)
@@ -3860,6 +3902,21 @@ class Game:
     def sba(self):
         self._flush_gy_left()
         self._assign_sectors()
+        # disparos de ESTADO ("when ~ has two or fewer loyalty counters on him, …"): state_trigger =
+        # (cond(game, perm), efecto(game, perm)); dispara una vez hasta que la condición deja de cumplirse
+        for _pl in self.players:
+            for _pm in list(_pl.battlefield):
+                _stt = getattr(_pm.card, "state_trigger", None)
+                if _stt is None or _pl.lost or _pm.abilities_off():
+                    continue
+                if _stt[0](self, _pm):
+                    if not getattr(_pm, "_st_on", False):
+                        _pm._st_on = True
+                        self.stack.append(StackObject(
+                            _pl, (lambda g, _e=_stt[1], _p=_pm: _e(g, _p) if _p in _p.controller.battlefield else None),
+                            source=_pm, label=f"state:{_pm.name}", kind="trigger", perm=_pm))
+                else:
+                    _pm._st_on = False
         # "when this artifact has twenty or more charge counters on it, you win the game" (Darksteel Reactor)
         for _pl in self.players:
             if _pl.lost:
@@ -5509,6 +5566,8 @@ class Game:
         self.stack.append(StackObject(ctrl, _resolve, source=src, targets=tgts,
                                       label=f"copy:{src.name}"))
         self.log(f"{ctrl.name} copia el hechizo {src.name}")
+        if self.listens("spell_copied"):          # "whenever you copy a spell" (Kalamax, Parnesse…)
+            self.emit("spell_copied", player=ctrl, card=src, obj=obj, copy=self.stack[-1])
 
     def copy_ability_on_stack(self, obj, controller=None):
         """Pone en la pila una COPIA de una habilidad `obj` (StackObject de tipo
@@ -5611,6 +5670,12 @@ class Game:
                             _v.counters[_k] -= 1
                     self.log(f"{ctrl.name} quita {len(_us)} contadores de entre sus permanentes (coste)")
                 acts.append(_rma)
+            elif kind == "rm_all_counters":
+                # "Remove all <kind> counters from ~" (Jar of Eyeballs, Vish Kal): X = los quitados
+                def _rmall(_k=cls):
+                    perm._removed_x = max(0, perm.counters.get(_k, 0))
+                    perm.counters[_k] = 0
+                acts.append(_rmall)
             elif kind == "put_counter_self":
                 acts.append(lambda _k=cls, _n=n: self.add_counters(perm, _k, _n))
             elif kind == "hand_top":
@@ -6142,6 +6207,9 @@ class Game:
             return False
 
         def _take_from_gy():
+            _xo = getattr(card, "_exile_owner", None)      # exiliada de OTRO jugador (Pako, Ixhel)
+            if _xo is not None and card in _xo.exile:
+                _xo.exile.remove(card)
             if _src is not None and card in _src.graveyard:
                 _src.graveyard.remove(card)
                 setattr(p, "_coram_land_turn" if card.is_land() else "_coram_spell_turn", self.turn)
@@ -6194,6 +6262,7 @@ class Game:
             p.pay(cost)
         p.hand.remove(card)
         self.suspended.append({"card": card, "player": p, "n": sus["n"]})
+        self.note_hand_exiled(p, [card])
         self.log(f"{p.name} suspende {card.name} ({sus['n']} contadores)")
         return True
 
@@ -6419,6 +6488,7 @@ class Game:
         p.hand.remove(card)
         card._play_cost = fc
         p.exile_play.append(card)
+        self.note_hand_exiled(p, [card])
         self.log(f"{p.name} predice una carta (foretell)")
         self.sba()
         return True
@@ -6876,6 +6946,7 @@ class Game:
         card._play_cost = Cost(0, ())
         card._plot_turn = self.turn
         p.exile_play.append(card)
+        self.note_hand_exiled(p, [card])
         self.log(f"{p.name} planea (plot) {card.name}")
         return True
 
@@ -8345,7 +8416,9 @@ class Game:
                     _nuc and perm.counters.get(_nuc, 0) > 0) or (_gnu and _g_nountap(perm)):
                 pass                         # "doesn't untap during its controller's untap step"
             elif perm.tapped and perm.counters.get("stun", 0) > 0:
-                perm.counters["stun"] -= 1   # contador de aturdimiento: se quita en vez de enderezar
+                if not any(getattr(x.card, "stun_lock_opp", False) and not x.abilities_off()
+                           for o in self.opponents(p) for x in o.battlefield):
+                    perm.counters["stun"] -= 1   # contador de aturdimiento: se quita en vez de enderezar
             elif getattr(perm, "frozen", False):
                 perm.frozen = False          # "no se endereza en su próximo enderezar": salta uno
             elif getattr(perm, "exerted", False):
@@ -8443,7 +8516,12 @@ class Game:
             extra = sum(1 for pl in self.players for pm in pl.battlefield
                         if getattr(pm.card, "each_draw_extra", False) and not pm.abilities_off()
                         and not (pm.tapped and getattr(pm.card, "each_draw_untapped", False)))
-            p.draw(1 + extra, self)
+            self._draw_step_of = p               # "except the first one they draw in each of their draw steps"
+            p._dstep_drew = False
+            try:
+                p.draw(1 + extra, self)
+            finally:
+                self._draw_step_of = None
             self.resolve_stack()
         self.sba()
         # comienzo de la PRIMERA fase principal ("at the beginning of your first main phase")

@@ -446,6 +446,16 @@ class Policy:
                 continue
             if gp and game.play_from_graveyard(me, c):
                 used += 1
+        # habilidades de cartas SUSPENDIDAS (Greater Gargadon: sacrificar para quitar contadores):
+        # el bot solo entrega fichas prescindibles (criaturas 1/1 o menos, artefactos sin maná)
+        for e in [e for e in list(getattr(game, "suspended", ())) if e["player"] is me]:
+            sa = getattr(e["card"], "susp_ability", None)
+            if not sa:
+                continue
+            for v in [pm for pm in sa["pool"](game, e) if pm.is_token and pm.card.produces is None
+                      and (pm.power <= 1 if pm.is_creature() else not pm.card.activated_abilities)]:
+                if e not in game.suspended or not sa["activate"](game, e, v):
+                    break
         # reforzar desde la mano (si no la puedo lanzar)
         for c in list(me.hand):
             rf = getattr(c, "reinforce", None)
@@ -530,6 +540,8 @@ class Policy:
                     continue
                 if not game.ability_allowed(perm, j, ab):
                     continue
+                if ab.get("ai_if") is not None and not ab["ai_if"](game, perm):
+                    continue            # heurística propia de la habilidad: no vale la pena ahora
                 if not me.can_pay(ab.get("cost")):
                     continue
                 # costes adicionales agresivos: se pagan solo cuando conviene, para

@@ -988,11 +988,6 @@ def _curse_vengeance(card, data, text, m):
     _trig(card, "any_cast", tr)
 
 
-@line("when this artifact has twenty or more charge counters on it, you win the game.")
-def _darksteel_reactor(card, data, text, m):
-    card.win_charge = 20
-
-
 @line("whenever an opponent casts a spell, if this card is suspended, remove a time counter from it.")
 def _deep_sea_kraken(card, data, text, m):
     def tr(game, entry, caster=None, **kw):
@@ -1218,3 +1213,991 @@ def _experimental_lab(card, data, text, m):
             game.add_counters(pm, "+1/+1", 2)
             game.add_counters(pm, "trample", 1)
     _etb(card, etb)
+
+
+# --------------------------------------------------------------------------- #
+# C — Eye of Doom … Lux Artillery
+# --------------------------------------------------------------------------- #
+
+def _static(card, fn):
+    """Compone un modificador estático (src, target) -> (dP, dT)."""
+    prev = card.static_mod
+    if prev is None:
+        card.static_mod = fn
+        return
+
+    def both(src, tgt, _a=prev, _b=fn):
+        d1 = _a(src, tgt) or (0, 0)
+        d2 = _b(src, tgt) or (0, 0)
+        return (d1[0] + d2[0], d1[1] + d2[1])
+    card.static_mod = both
+
+
+def _corrupted_opps(game, ctrl):
+    return [o for o in game.opponents(ctrl) if o.poison >= 3]
+
+
+@line("when this artifact enters, each player chooses a nonland permanent and puts a doom counter on it.")
+def _eye_of_doom(card, data, text, m):
+    def etb(game, ctrl, perm):
+        pls = [p for p in game.players if not p.lost]
+
+        def step(i):
+            if i >= len(pls):
+                return
+            pl = pls[i]
+            cands = [pm for q in game.players for pm in q.battlefield if not pm.card.is_land()]
+            # bot: lo mejor de un rival (lo que se destruirá con la condena)
+            cands.sort(key=lambda pm: (pm.controller is pl, -_cmc(pm), pm.is_token))
+            _choose(game, pl, "Elegí un permanente no tierra para el contador de condena",
+                    [(D._tgt_label(game, pm), pm) for pm in cands],
+                    lambda pm: (game.add_counters(pm, "doom", 1, by=pl), step(i + 1)), on_none=lambda: step(i + 1))
+        step(0)
+    _etb(card, etb)
+
+
+def _cdmg_batch(game, perm, source, pred):
+    """'Whenever one or more <pred> you control deal combat damage to a player': un disparo por
+    paso de daño. Devuelve (jugador, daño total de esas criaturas a ese jugador) o None."""
+    if source is None or source.controller is not perm.controller or not pred(source):
+        return None
+    lc = getattr(source, "_last_cdmg", None)
+    if lc is None:
+        return None
+    step, who = lc[0], lc[1]
+    key = (step, id(who))
+    done = perm.__dict__.setdefault("_cdmg_seen", set())
+    if key in done:
+        return None
+    done.add(key)
+    if len(done) > 32:
+        done.clear()
+        done.add(key)
+    total = sum(x._last_cdmg[2] for x in source.controller.battlefield
+                if getattr(x, "_last_cdmg", None) is not None and x._last_cdmg[0] == step and x._last_cdmg[1] is who
+                and pred(x))
+    return who, total
+
+
+@line("whenever one or more faeries you control deal combat damage to a player, put a +1/+1 counter on this creature.")
+def _faerie_bladecrafter(card, data, text, m):
+    def tr(game, perm, source=None, **kw):
+        if _cdmg_batch(game, perm, source, lambda x: x.has_subtype("faerie")) and _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "any_cdmg_player", tr)
+
+
+def _tap_stun(game, ctrl):
+    cands = sorted(_bad_creatures(game, ctrl), key=lambda pm: (pm.tapped, -(pm.power + pm.toughness)))
+
+    def go(pm):
+        pm.tapped = True
+        game.add_counters(pm, "stun", 1)
+    _tgt(game, ctrl, cands, "Girá hasta una criatura y ponele un contador de aturdimiento", go, allow_none=True)
+
+
+@line("eerie — whenever this creature or another enchantment you control enters and whenever you fully unlock a room, tap "
+      "up to one target creature and put a stun counter on it.")
+def _fear_sleep_paralysis(card, data, text, m):
+    def tr(game, perm, subject=None, **kw):
+        if subject is None or subject.controller is not perm.controller:
+            return
+        if subject is not perm and "enchantment" not in subject.card.types:
+            return
+        _tap_stun(game, perm.controller)
+
+    def tr2(game, perm, player=None, **kw):
+        if player is perm.controller:
+            _tap_stun(game, perm.controller)
+    _trig(card, "etb", tr)
+    _trig(card, "room_full_unlock", tr2)
+
+
+@line("stun counters can't be removed from permanents your opponents control.")
+def _stun_lock(card, data, text, m):
+    card.stun_lock_opp = True
+
+
+@line("corrupted — each opponent who has three or more poison counters loses 3 life.")
+def _feed_infection(card, data, text, m):
+    def eff(game, ctrl, targets=None, *a, **kw):
+        for o in _corrupted_opps(game, ctrl):
+            o.life -= 3
+    card.on_cast_resolve = _compose(card.on_cast_resolve, eff) if card.on_cast_resolve else eff
+
+
+@line("when this creature dies, each opponent gets a number of rad counters equal to its power.")
+def _feral_ghoul(card, data, text, m):
+    def tr(game, perm, self_death=False, **kw):
+        if not self_death:
+            return
+        n = max(0, perm.power)
+        for o in game.opponents(perm.controller):
+            o.rad += n
+    _trig(card, "death", tr)
+
+
+@line("at the beginning of your end step, you may return another creature you control to its owner's hand, then put a "
+      "number of +1/+1 counters equal to that creature's power on this creature.")
+def _first_responder(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        cands = [pm for pm in ctrl.creatures() if pm is not perm]
+        if not _hu(game, ctrl):
+            # bot: devuelve una criatura con efecto de entrada (vale relanzarla), si hay
+            cands = [pm for pm in cands if pm.card.on_etb is not None and not pm.is_token and _cmc(pm) <= 4]
+            cands.sort(key=lambda pm: -pm.power)
+
+        def go(pm):
+            pw = max(0, pm.power)
+            if D._bounce_pm(game, pm):
+                if pw and _on(perm):
+                    game.add_counters(perm, "+1/+1", pw)
+        _choose(game, ctrl, "¿Devolver otra criatura tuya a la mano?", [(D._tgt_label(game, pm), pm) for pm in cands],
+                go, allow_none=True)
+    _trig(card, "end_step", tr)
+
+
+@line("whenever a -1/-1 counter is put on a creature, you may create a 1/1 green elf warrior creature token.")
+def _flourishing_defenses(card, data, text, m):
+    def tr(game, perm, subject=None, kind=None, n=0, **kw):
+        if kind != "-1/-1" or subject is None or not subject.is_creature():
+            return
+        for _ in range(max(0, n)):
+            _may(game, perm.controller, "¿Crear una ficha Elf Warrior 1/1?",
+                 lambda: cards.make_token(game, perm.controller, "Elf Warrior", 1, 1, subtypes=("Elf", "Warrior"),
+                                          colors=("G",)))
+    _trig(card, "counters_put", tr)
+
+
+@line("whenever a creature you control fights, put two +1/+1 counters on it at the beginning of the next end step.")
+def _foe_razer(card, data, text, m):
+    def tr(game, perm, subject=None, **kw):
+        if subject is None or subject.controller is not perm.controller or not subject.is_creature():
+            return
+        game.delayed_end.append(lambda g, _s=subject: g.add_counters(_s, "+1/+1", 2) if _on(_s) else None)
+    _trig(card, "fights", tr)
+
+
+@line("when garruk has two or fewer loyalty counters on him, transform him.")
+def _garruk_relentless(card, data, text, m):
+    card.state_trigger = (lambda game, pm: pm.counters.get("loyalty", 0) <= 2,
+                          lambda game, pm: game.transform(pm))
+
+
+@line("this artifact enters with three loyalty counters on it.")
+def _gatewatch_loyalty(card, data, text, m):
+    card.etb_counters = dict(card.etb_counters or {}, loyalty=3)
+
+
+@line("whenever a planeswalker you control enters, if this artifact has loyalty counters on it, you may move a loyalty "
+      "counter from this artifact onto that planeswalker.")
+def _gatewatch_move(card, data, text, m):
+    def tr(game, perm, subject=None, **kw):
+        if subject is None or subject.controller is not perm.controller or not subject.is_planeswalker():
+            return
+        if perm.counters.get("loyalty", 0) <= 0:
+            return
+
+        def go():
+            if perm.counters.get("loyalty", 0) > 0 and _on(subject):
+                perm.counters["loyalty"] -= 1
+                game.add_counters(subject, "loyalty", 1)
+        _may(game, perm.controller, f"¿Mover un contador de lealtad de {perm.name} a {subject.name}?", go)
+    _trig(card, "etb", tr)
+
+
+@line("corrupted — for each opponent who has three or more poison counters as you cast this spell, put up to one target "
+      "creature card from that player's graveyard onto the battlefield under your control.")
+def _geths_summons(card, data, text, m):
+    def eff(game, ctrl, targets=None, *a, **kw):
+        for o in _corrupted_opps(game, ctrl):
+            pool = sorted([c for c in o.graveyard if c.is_creature()], key=lambda c: -_cmc(c))
+            if pool:
+                D._choose_gy_card(game, ctrl, [(o, c) for c in pool], f"Criatura del cementerio de {o.name}",
+                                  lambda oc: _reanimate(game, ctrl, oc[0], oc[1]), allow_none=True)
+    card.on_cast_resolve = _compose(card.on_cast_resolve, eff) if card.on_cast_resolve else eff
+
+
+@line("corrupted — when this creature dies, exile it. when you do, return up to x target cards from your graveyard to "
+      "your hand, where x is the number of opponents who have three or more poison counters.")
+def _glissas_retriever(card, data, text, m):
+    def tr(game, perm, self_death=False, **kw):
+        if not self_death or perm.is_token:
+            return
+        ctrl = perm.controller
+        c = getattr(perm.card, "_real", None) or perm.card
+        owner = next((p for p in game.players if c in p.graveyard), None)
+        if owner is None:
+            return
+        game.leave_graveyard(owner, c, "exile")
+        x = len(_corrupted_opps(game, ctrl))
+        pool = sorted([k for k in ctrl.graveyard], key=lambda k: (k.is_land(), -_cmc(k)))
+
+        def done(ch):
+            for k in ch:
+                if k in ctrl.graveyard:
+                    ctrl.graveyard.remove(k)
+                    ctrl.hand.append(k)
+                    game.emit("leaves_graveyard", player=ctrl, card=k)
+        if x > 0:
+            _pick_cards(game, ctrl, pool, x, "Devolvé cartas de tu cementerio a la mano", done)
+    _trig(card, "death", tr)
+
+
+@pattern(r"whenever (?:this creature|~) deals combat damage to a player, (?:they|that player) gets? (\w+) rad counters?\.")
+def _cdmg_rad_n(card, data, text, m):
+    k = _n(m.group(1))
+
+    def tr(game, perm, defender=None, **kw):
+        if defender is not None and hasattr(defender, "life"):
+            defender.rad += k
+    _trig(card, "combat_damage_to_player", tr)
+
+
+@line("whenever this creature deals combat damage to a player, they get that many rad counters.")
+def _cdmg_rad_that_many(card, data, text, m):
+    def tr(game, perm, defender=None, amount=0, **kw):
+        if defender is not None and hasattr(defender, "life") and amount > 0:
+            defender.rad += amount
+    _trig(card, "combat_damage_to_player", tr)
+
+
+@line("whenever a player mills a nonland card, you gain 1 life.")
+def _glowing_one_mill(card, data, text, m):
+    def tr(game, perm, cards=None, **kw):
+        k = sum(1 for c in (cards or ()) if not c.is_land())
+        if k:
+            game.gain_life(perm.controller, k)
+    _trig(card, "milled", tr)
+
+
+def _died_under(game, p):
+    dn = getattr(p, "_died_n", None)
+    return dn[1] if dn and dn[0] == game.turn else 0
+
+
+@line("nontoken creatures you control enter with an additional +1/+1 counter on them for each creature that died under "
+      "your control this turn.")
+def _gorma(card, data, text, m):
+    card.enter_counters_other = (lambda game, src, pm, tok: {"+1/+1": _died_under(game, src.controller)}
+                                 if pm.is_creature() and not tok else None)
+
+
+@line("sacrifice an artifact, creature, or land: remove a time counter from this card. activate only if this card is "
+      "suspended.")
+def _greater_gargadon(card, data, text, m):
+    def act(game, entry, victim):
+        p = entry["player"]
+        if victim not in p.battlefield or entry not in game.suspended:
+            return False
+        game.to_graveyard(victim, "coste: sacrificio")
+        game.stack.append(StackObject(p, lambda g, _e=entry: g.remove_time_counters(_e, 1, by=p),
+                                      source=entry["card"], label=f"ability:{entry['card'].name}", kind="ability"))
+        game.resolve_stack()
+        game.sba()
+        return True
+
+    def pool(game, entry):
+        p = entry["player"]
+        return [pm for pm in p.battlefield if pm.is_creature() or pm.card.is_land() or "artifact" in pm.card.types]
+    card.susp_ability = {"label": "Sacrificar un artefacto, criatura o tierra: quitar un contador de tiempo",
+                         "pool": pool, "activate": act}
+
+
+@line("when this creature enters, counter target activated or triggered ability from an artifact or enchantment source. if "
+      "a permanent's ability is countered this way, destroy that permanent.")
+def _green_slime(card, data, text, m):
+    def etb(game, ctrl, perm):
+        def src_perm(o):
+            s = getattr(o, "perm", None) or getattr(o, "source", None)
+            return s if isinstance(s, Permanent) else None
+
+        def ok(o):
+            s = getattr(o, "perm", None) or getattr(o, "source", None)
+            c = getattr(s, "card", s)
+            return o.kind != "spell" and c is not None and bool({"artifact", "enchantment"} & set(getattr(c, "types", ())))
+        cands = [o for o in reversed(game.stack) if ok(o)]
+        cands.sort(key=lambda o: o.controller is ctrl)
+
+        def go(o):
+            sp = src_perm(o)
+            if _counter_obj(game, o) and sp is not None and _on(sp):
+                game.destroy(sp, "Green Slime")
+        _choose(game, ctrl, "Contrarrestá una habilidad de un artefacto o encantamiento",
+                [(getattr(getattr(o, "source", None), "name", "?"), o) for o in cands], go)
+    _etb(card, etb)
+
+
+_CARD_TYPES = ("artifact", "battle", "creature", "enchantment", "instant", "kindred", "land", "planeswalker", "sorcery")
+
+
+@line("whenever this creature attacks, exile up to one card of each card type from defending player's graveyard. put a "
+      "+1/+1 counter on this creature for each card exiled this way.")
+def _grime_gorger(card, data, text, m):
+    def tr(game, perm, defender=None, **kw):
+        dp = _defending(defender)
+        if dp is None:
+            return
+        ctrl = perm.controller
+        cnt = [0]
+
+        def take(c):
+            if c in dp.graveyard:
+                game.leave_graveyard(dp, c, "exile")
+                cnt[0] += 1
+
+        def finish():
+            if cnt[0] and _on(perm):
+                game.add_counters(perm, "+1/+1", cnt[0])
+
+        if not _hu(game, ctrl):
+            used = set()
+            for t in _CARD_TYPES:
+                pick = min((c for c in dp.graveyard if t in c.types and id(c) not in used),
+                           key=lambda c: len(c.types), default=None)
+                if pick is not None:
+                    used.add(id(pick))
+                    take(pick)
+            finish()
+            return
+
+        def step(i):
+            if i >= len(_CARD_TYPES):
+                finish()
+                return
+            t = _CARD_TYPES[i]
+            pool = [c for c in dp.graveyard if t in c.types]
+            _choose(game, ctrl, f"Exiliá hasta una carta de tipo {t}", [(c.name, c) for c in pool],
+                    lambda c: (take(c), step(i + 1)), allow_none=True, on_none=lambda: step(i + 1))
+        step(0)
+    _trig(card, "attacks", tr)
+
+
+@line("whenever you turn a permanent face up, put a +1/+1 counter on it.")
+def _growing_dread(card, data, text, m):
+    def tr(game, perm, subject=None, player=None, **kw):
+        if subject is not None and player is perm.controller and _on(subject):
+            game.add_counters(subject, "+1/+1", 1)
+    _trig(card, "turned_face_up", tr)
+
+
+@line("when this creature dies, put a number of +1/+1 counters equal to its power on each creature you control named ~.")
+def _gruff_triplets(card, data, text, m):
+    nm = data.get("name") or card.name
+
+    def tr(game, perm, self_death=False, **kw):
+        if not self_death:
+            return
+        n = max(0, perm.power)
+        for pm in perm.controller.creatures():
+            if pm.name == nm and n:
+                game.add_counters(pm, "+1/+1", n)
+    _trig(card, "death", tr)
+
+
+def _sync_fetch_play(game, ctrl):
+    """Haldan: las cartas con contador 'fetch' que exiliaste son jugables (tierras y no criaturas),
+    gastando maná como si fuera de cualquier color."""
+    has = any(getattr(pm.card, "fetch_play", False) and not pm.abilities_off() for pm in ctrl.battlefield)
+    for c in list(ctrl.__dict__.get("_fetch_cards", [])):
+        owner = getattr(c, "_exile_owner", None)
+        if owner is None or c not in owner.exile:
+            ctrl._fetch_cards.remove(c)
+            if c in ctrl.exile_play and getattr(c, "_fetch_by", None) is ctrl:
+                ctrl.exile_play.remove(c)
+            continue
+        ok = has and (c.is_land() or not c.is_creature())
+        if ok and c not in ctrl.exile_play:
+            c._play_cost = Cost(_cmc(c), ()) if c.cost is not None else None
+            ctrl.exile_play.append(c)
+        elif not ok and c in ctrl.exile_play:
+            ctrl.exile_play.remove(c)
+
+
+@line("you may play lands and cast noncreature spells from among cards you exiled that have fetch counters on them, and "
+      "you may spend mana as though it were mana of any color to cast those spells.")
+def _haldan(card, data, text, m):
+    card.fetch_play = True
+    _etb(card, lambda game, ctrl, perm: _sync_fetch_play(game, ctrl))
+
+    def lv(game, ctrl, perm):
+        perm._abil_gone = True
+        card_ = perm.card
+        prev = getattr(card_, "fetch_play", False)
+        card_.fetch_play = False
+        try:
+            _sync_fetch_play(game, ctrl)
+        finally:
+            card_.fetch_play = prev
+    _leave(card, lv)
+
+
+@line("each other creature you control that's a zombie or mutant gets +x/+x, where x is the number of counters on ~.")
+def _hancock(card, data, text, m):
+    _static(card, lambda src, tgt: (_ctr_total(src), _ctr_total(src))
+            if tgt is not src and tgt.controller is src.controller and tgt.is_creature()
+            and (tgt.has_subtype("zombie") or tgt.has_subtype("mutant")) else (0, 0))
+
+
+@line("whenever you put one or more -1/-1 counters on a creature, create a 1/1 green snake creature token with deathtouch.")
+def _hapatra(card, data, text, m):
+    def tr(game, perm, subject=None, kind=None, n=0, by=None, **kw):
+        if kind == "-1/-1" and n > 0 and by is perm.controller and subject is not None and subject.is_creature():
+            cards.make_token(game, perm.controller, "Snake", 1, 1, kw=("deathtouch",), subtypes=("Snake",),
+                             colors=("G",))
+    _trig(card, "counters_put", tr)
+
+
+@line("devouring monster — {t}, remove x +1/+1 counters from this creature: add x mana of any one color.")
+def _haruspex(card, data, text, m):
+    card.produces = lambda perm, pl: ({c: perm.counters.get("+1/+1", 0) for c in "WUBRG"}
+                                      if perm is not None and perm.counters.get("+1/+1", 0) > 0
+                                      else ({c: 1 for c in "WUBRG"} if perm is None else {}))
+    card._cond_mana = True
+
+    def fx(game, perm, color, amt):
+        k = min(max(1, amt or 1), perm.counters.get("+1/+1", 0))
+        perm.counters["+1/+1"] = perm.counters.get("+1/+1", 0) - k
+    card.mana_tap_fx = fx
+
+
+@line("whenever ~ attacks, you may cast target instant or sorcery card with mana value less than or equal to his power "
+      "from your graveyard. if that spell would be put into your graveyard, exile it instead. if you cast a spell this "
+      "way, put a +1/+1 counter on ~.")
+def _helmut_zemo(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        pool = [c for c in ctrl.graveyard if {"instant", "sorcery"} & c.types and c.cost is not None
+                and _cmc(c) <= perm.power and ctrl.can_pay(game.effective_cost(ctrl, c))]
+        pool.sort(key=lambda c: -_cmc(c))
+
+        def go(oc):
+            c = oc[1]
+            if c not in ctrl.graveyard:
+                return
+            ctrl.graveyard.remove(c)
+            game.emit("leaves_graveyard", player=ctrl, card=c)
+            c._exile_after_cast = True
+            c._cast_zone = "graveyard"
+            ok = False
+            try:
+                ok = game.cast(ctrl, c, targets=game._auto_targets(ctrl, c))
+            finally:
+                c._cast_zone = None
+                if ok is False:
+                    c._exile_after_cast = False
+                    if c not in ctrl.graveyard:
+                        ctrl.graveyard.append(c)
+            if ok is not False and _on(perm):
+                game.add_counters(perm, "+1/+1", 1)
+        if pool:
+            D._choose_gy_card(game, ctrl, [(ctrl, c) for c in pool], "¿Lanzar un instantáneo/conjuro del cementerio?",
+                              go, allow_none=True)
+    _trig(card, "attacks", tr)
+
+
+@line("creatures you control with +1/+1 counters on them can't be blocked.")
+def _herald_secret_streams(card, data, text, m):
+    card.counter_grants = ("+1/+1", {"unblockable"})
+
+
+@line("whenever one or more cards are put into exile from your hand or a spell or ability you control exiles one or more "
+      "permanents from the battlefield, put that many +1/+1 counters on this creature.")
+def _hero_bretagard(card, data, text, m):
+    def tr_hand(game, perm, player=None, cards=None, **kw):
+        if player is perm.controller and cards and _on(perm):
+            game.add_counters(perm, "+1/+1", len(cards))
+
+    def tr_bf(game, perm, subject=None, by=None, **kw):
+        if by is perm.controller and _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "hand_exiled", tr_hand)
+    _trig(card, "perm_exiled", tr_bf)
+
+
+@line("this creature gets +1/+1 for each other creature you control with a +1/+1 counter on it.")
+def _high_sentinels(card, data, text, m):
+    def sm(src, tgt):
+        if tgt is not src:
+            return (0, 0)
+        k = sum(1 for pm in src.controller.creatures() if pm is not src and pm.counters.get("+1/+1", 0) > 0)
+        return (k, k)
+    _static(card, sm)
+
+
+def _squirrel_or_food(pm):
+    return pm.has_subtype("squirrel") or pm.has_subtype("food")
+
+
+@line("when this creature enters, put a +1/+1 counter on it for each other squirrel and/or food you control.")
+def _dreyleader_etb(card, data, text, m):
+    def etb(game, ctrl, perm):
+        k = sum(1 for pm in ctrl.battlefield if pm is not perm and _squirrel_or_food(pm))
+        if k:
+            game.add_counters(perm, "+1/+1", k)
+    _etb(card, etb)
+
+
+@line("whenever another squirrel or food you control enters, put a +1/+1 counter on this creature.")
+def _dreyleader_grow(card, data, text, m):
+    def tr(game, perm, subject=None, **kw):
+        if subject is not None and subject is not perm and subject.controller is perm.controller \
+                and _squirrel_or_food(subject) and _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "etb", tr)
+
+
+@line("{t}, remove x time counters from this artifact and exile it: return each nonland permanent card with mana value x "
+      "from your graveyard to the battlefield. activate only as a sorcery.")
+def _hourglass_lost(card, data, text, m):
+    def best_x(ctrl, n):
+        vals = {}
+        for c in ctrl.graveyard:
+            if not c.is_land() and D._is_permanent_card(c) and _cmc(c) <= n:
+                vals[_cmc(c)] = vals.get(_cmc(c), 0) + 1 + _cmc(c)
+        return max(vals, key=lambda x: (vals[x], x)) if vals else None
+
+    def eff(game, ctrl, perm, targets):
+        n = perm.counters.get("time", 0) if perm is not None else 0
+
+        def go(x):
+            for c in [c for c in ctrl.graveyard if not c.is_land() and D._is_permanent_card(c) and _cmc(c) == x]:
+                _reanimate(game, ctrl, ctrl, c)
+            game.sba()
+        if _hu(game, ctrl):
+            _amount(game, ctrl, "Elegí X (contadores de tiempo a quitar)", n, go)
+        else:
+            bx = best_x(ctrl, n)
+            if bx is not None:
+                go(bx)
+    _ab(card, cost=Cost(0, ()), tap=True, exile_self=True, sorcery_speed=True, label="Return each MV X permanent card.",
+        effect=eff, only_if=lambda game, ctrl: game.ap() is ctrl,
+        ai_if=lambda game, perm: (best_x(perm.controller, perm.counters.get("time", 0)) is not None
+                                  and sum(1 for c in perm.controller.graveyard if not c.is_land()
+                                          and D._is_permanent_card(c)
+                                          and _cmc(c) == best_x(perm.controller, perm.counters.get("time", 0))) >= 2))
+
+
+@line("cats you control have protection from rats.")
+def _hungry_lynx_prot(card, data, text, m):
+    card.prot_grant_kind = (lambda pm: pm.has_subtype("cat"), {"sub:rat"})
+
+
+@line("at the beginning of your end step, target opponent creates a 1/1 black rat creature token with deathtouch.")
+def _hungry_lynx_rat(card, data, text, m):
+    def tr(game, perm, **kw):
+        D._pick_opponent(game, perm.controller, lambda o: cards.make_token(
+            game, o, "Rat", 1, 1, kw=("deathtouch",), subtypes=("Rat",), colors=("B",)))
+    _trig(card, "end_step", tr)
+
+
+@line("whenever a rat dies, put a +1/+1 counter on each cat you control.")
+def _hungry_lynx_grow(card, data, text, m):
+    def tr(game, perm, subject=None, self_death=False, **kw):
+        dead = perm if self_death else subject
+        if dead is None or not dead.has_subtype("rat"):
+            return
+        for pm in perm.controller.creatures():
+            if pm.has_subtype("cat"):
+                game.add_counters(pm, "+1/+1", 1)
+    _trig(card, "death", tr)
+
+
+@line("when this creature enters, each player gets a poison counter.")
+def _ichor_rats(card, data, text, m):
+    def etb(game, ctrl, perm):
+        for p in game.players:
+            if not p.lost:
+                p.poison += 1
+    _etb(card, etb)
+
+
+@line("put a -1/-1 counter on target creature, two -1/-1 counters on another target creature, and three -1/-1 counters on "
+      "a third target creature.")
+def _incremental_blight(card, data, text, m):
+    def eff(game, ctrl, targets=None, *a, **kw):
+        tg = [t for t in (targets or []) if isinstance(t, Permanent) and _on(t)][:3]
+        if len(tg) < 3:
+            extra = [pm for pm in _bad_creatures(game, ctrl) if pm not in tg and game.can_target(ctrl, pm)]
+            tg += extra[:3 - len(tg)]
+        tg.sort(key=lambda pm: pm.toughness - pm.damage)        # 1 al más chico, 3 al más grande
+        if _hu(game, ctrl) and len(tg) > 1:
+            order = []
+
+            def pick(k):
+                left = [pm for pm in tg if pm not in order]
+                if k > 3 or not left:
+                    for i, pm in enumerate(order):
+                        game.add_counters(pm, "-1/-1", i + 1)
+                    game.sba()
+                    return
+                _choose(game, ctrl, f"¿Qué criatura recibe {k} contador(es) -1/-1?",
+                        [(D._tgt_label(game, pm), pm) for pm in left], lambda pm: (order.append(pm), pick(k + 1)))
+            pick(1)
+            return
+        for i, pm in enumerate(tg):
+            game.add_counters(pm, "-1/-1", i + 1)
+        game.sba()
+    card.on_cast_resolve = eff
+    card.target_spec = "any_creature"
+    card.target_count = 3
+    card.tags = set(card.tags) | {"removal"}
+
+
+@line("whenever an opponent mills a nonland card, if this creature is in your graveyard, you may return it to your hand.")
+def _infesting_radroach_gy(card, data, text, m):
+    def tr(game, stand, player=None, cards=None, **kw):
+        owner = stand.controller
+        c = stand.card
+        if player is None or player is owner or player not in game.opponents(owner):
+            return
+        if not any(not x.is_land() for x in (cards or ())) or c not in owner.graveyard:
+            return
+
+        def go():
+            if c in owner.graveyard:
+                owner.graveyard.remove(c)
+                owner.hand.append(c)
+                game.emit("leaves_graveyard", player=owner, card=c)
+                game.log(f"{c.name} vuelve del cementerio a la mano de {owner.name}")
+        _may(game, owner, f"¿Devolver {c.name} a tu mano?", go)
+    card.gy_perm_triggers = dict(getattr(card, "gy_perm_triggers", None) or {}, milled=tr)
+
+
+@line("this artifact enters with a number of suspect counters on it equal to the greatest number of creatures a player "
+      "controls.")
+def _investigators_journal(card, data, text, m):
+    card.etb_counters = dict(card.etb_counters or {})
+    card.etb_counters["suspect"] = lambda game, pm: max((len(p.creatures()) for p in game.players if not p.lost),
+                                                       default=0)
+
+
+@line("at the beginning of combat on your turn, ~ becomes a copy of up to one other target creature you control, except "
+      "her name is ~ and she has this ability. then put a +1/+1 counter on her.")
+def _irma(card, data, text, m):
+    nm = data.get("name") or card.name
+
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        cands = sorted([pm for pm in ctrl.creatures() if pm is not perm], key=lambda pm: -(pm.power + pm.toughness))
+        if not _hu(game, ctrl):
+            cands = [pm for pm in cands if pm.card.power + pm.card.toughness > perm.card.power + perm.card.toughness]
+
+        def go(tgt):
+            if not _on(perm) or not _on(tgt):
+                return
+            nc = D._b34_copy_into(game, perm, tgt.card, ctrl)
+            nc.name = nm
+            nc.triggers = dict(nc.triggers or {})
+            t0 = nc.triggers.get("begin_combat")
+            nc.triggers["begin_combat"] = _compose(t0, tr) if t0 else tr
+            game.log(f"{nm} se vuelve una copia de {tgt.name}")
+
+        def then():
+            if _on(perm):
+                game.add_counters(perm, "+1/+1", 1)
+        if cands:
+            _tgt(game, ctrl, cands, f"{nm}: ¿de qué criatura tuya se vuelve copia?", lambda pm: (go(pm), then()),
+                 allow_none=True)
+            if not _hu(game, ctrl):
+                return
+            return
+        then()
+    _trig(card, "begin_combat", tr)
+
+
+@line("corrupted — at the beginning of your end step, each opponent who has three or more poison counters exiles the top "
+      "card of their library face down. you may look at and play those cards for as long as they remain exiled, and you "
+      "may spend mana as though it were mana of any color to cast those spells.")
+def _ixhel(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        for o in _corrupted_opps(game, ctrl):
+            if not o.library:
+                continue
+            c = o.library.pop()
+            o.exile.append(c)
+            c._exile_owner = o
+            c._play_cost = Cost(_cmc(c), ()) if c.cost is not None else None
+            ctrl.exile_play.append(c)
+            game.log(f"{o.name} exilia boca abajo la carta de arriba de su biblioteca ({perm.name})")
+    _trig(card, "end_step", tr)
+
+
+@line("{3}, {t}, remove all eyeball counters from this artifact: look at the top x cards of your library, where x is the "
+      "number of eyeball counters removed this way. put one of them into your hand and the rest on the bottom of your "
+      "library in any order.")
+def _jar_of_eyeballs(card, data, text, m):
+    def eff(game, ctrl, perm, targets):
+        x = getattr(perm, "_removed_x", 0) if perm is not None else 0
+        top = ctrl.library[-x:][::-1] if x > 0 else []
+        if not top:
+            return
+        for c in top:
+            ctrl.library.remove(c)
+        top.sort(key=lambda c: (not c.is_land() or len([h for h in ctrl.hand if h.is_land()]) < 2, _cmc(c)),
+                 reverse=True)
+
+        def go(c):
+            ctrl.hand.append(c)
+            for r in top:
+                if r is not c:
+                    ctrl.library.insert(0, r)
+        _choose(game, ctrl, "Elegí una carta para tu mano", [(c.name, c) for c in top], go)
+    _ab(card, cost=Cost(3, ()), tap=True, extra_cost=[("rm_all_counters", "eyeball", 0)],
+        label="Look at the top X cards, put one into your hand.", effect=eff,
+        ai_if=lambda game, perm: perm.counters.get("eyeball", 0) >= 4)
+    card.tags = set(card.tags) | {"draw"}
+
+
+@line("when this creature is turned face up, counter all abilities your opponents control.")
+def _kadenas_silencer(card, data, text, m):
+    def fu(game, ctrl, perm):
+        for o in [o for o in list(game.stack) if o.kind in ("ability", "trigger") and o.controller is not ctrl]:
+            _counter_obj(game, o)
+    card.on_turn_face_up = _compose(card.on_turn_face_up, fu) if getattr(card, "on_turn_face_up", None) else fu
+
+
+@line("whenever you copy an instant spell, put a +1/+1 counter on ~.")
+def _kalamax_copy(card, data, text, m):
+    def tr(game, perm, player=None, card=None, **kw):
+        if player is perm.controller and card is not None and "instant" in card.types and _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "spell_copied", tr)
+
+
+@line("if a nontoken creature an opponent controls would die, instead exile that card and create a 2/2 black zombie "
+      "creature token.")
+def _kalitas(card, data, text, m):
+    card.die_exile = "opp"
+    card.die_exile_if = lambda pm: not pm.is_token
+
+    def fx(game, src, dying, c):
+        cards.make_token(game, src.controller, "Zombie", 2, 2, subtypes=("Zombie",), colors=("B",))
+    card.die_exile_fx = fx
+
+
+@line("{2}{b}, sacrifice another vampire or zombie: put two +1/+1 counters on ~.")
+def _kalitas_sac(card, data, text, m):
+    _ab(card, cost=parse_cost("2B"), sacrifice_other={"count": 1, "type": "vampire|zombie"},
+        label="Put two +1/+1 counters on this creature.",
+        effect=lambda game, ctrl, perm, targets: game.add_counters(perm, "+1/+1", 2) if _on(perm) else None)
+
+
+def _kang_prime_fx(game, perm, n=2):
+    c = _exile_until_nonland(game, perm.controller)
+    if c is not None:
+        p = perm.controller
+        if c in p.exile:
+            p.exile.remove(c)
+        game.suspend_exile(p, c, n)
+
+
+@line("whenever ~ enters or attacks, exile cards from the top of your library until you exile a nonland card. put two "
+      "time counters on that card. if it doesn't have suspend, it gains suspend.")
+def _kang_prime(card, data, text, m):
+    _etb(card, lambda game, ctrl, perm: _kang_prime_fx(game, perm, 2))
+    _trig(card, "attacks", lambda game, perm, **kw: _kang_prime_fx(game, perm, 2))
+
+
+@line("whenever you put one or more time counters on a permanent you control, create a 1/1 white soldier creature token.")
+def _kate_stewart_tok(card, data, text, m):
+    def tr(game, perm, subject=None, kind=None, n=0, by=None, **kw):
+        if kind == "time" and n > 0 and by is perm.controller and subject is not None \
+                and subject.controller is perm.controller:
+            cards.make_token(game, perm.controller, "Soldier", 1, 1, subtypes=("Soldier",), colors=("W",))
+    _trig(card, "counters_put", tr)
+
+
+@line("whenever ~ attacks, you may pay {8}. if you do, attacking creatures get +x/+x until end of turn, where x is the "
+      "number of time counters among permanents you control.")
+def _kate_stewart_pump(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+
+        def go():
+            x = sum(pm.counters.get("time", 0) for pm in ctrl.battlefield)
+            for pm in ctrl.creatures():
+                if pm.attacking is not None:
+                    pm.temp_pt[0] += x
+                    pm.temp_pt[1] += x
+        _pay_mana(game, ctrl, Cost(8, ()), f"{perm.name}: ¿pagar {{8}}?", go,
+                  auto=lambda: sum(pm.counters.get("time", 0) for pm in ctrl.battlefield) >= 2)
+    _trig(card, "attacks", tr)
+
+
+_KATHRIL = ["flying", "first_strike", "double_strike", "deathtouch", "hexproof", "indestructible", "lifelink", "menace",
+            "reach", "trample", "vigilance"]
+
+
+@line("when ~ enters, put a flying counter on any creature you control if a creature card in your graveyard has flying. "
+      "repeat this process for first strike, double strike, deathtouch, hexproof, indestructible, lifelink, menace, "
+      "reach, trample, and vigilance. then put a +1/+1 counter on ~ for each counter put on a creature this way.")
+def _kathril(card, data, text, m):
+    def etb(game, ctrl, perm):
+        kinds = [k for k in _KATHRIL if any(c.is_creature() and k in (c.keywords or ()) for c in ctrl.graveyard)]
+        put = [0]
+
+        def finish():
+            if put[0] and _on(perm):
+                game.add_counters(perm, "+1/+1", put[0])
+
+        def step(i):
+            if i >= len(kinds):
+                finish()
+                return
+            k = kinds[i]
+            cands = sorted(ctrl.creatures(), key=lambda pm: (not pm.has(k), pm.power + pm.toughness), reverse=True)
+            _choose(game, ctrl, f"Contador de {k.replace('_', ' ')} en una criatura tuya",
+                    [(D._tgt_label(game, pm), pm) for pm in cands],
+                    lambda pm: (game.add_counters(pm, k, 1), put.__setitem__(0, put[0] + 1), step(i + 1)),
+                    on_none=lambda: step(i + 1))
+        step(0)
+    _etb(card, etb)
+
+
+@line("at the beginning of your upkeep, put a +1/+1 counter on each of up to three target noncreature artifacts.")
+def _katsumasa(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        cands = [pm for pm in ctrl.battlefield if "artifact" in pm.card.types and not pm.is_creature()]
+        if _hu(game, ctrl):
+            cands += [pm for o in game.opponents(ctrl) for pm in o.battlefield
+                      if "artifact" in pm.card.types and not pm.is_creature()]
+        _tgts(game, ctrl, cands, 3, "Contador +1/+1 en un artefacto no criatura",
+              lambda pm: game.add_counters(pm, "+1/+1", 1))
+    _trig(card, "upkeep", tr)
+
+
+@line("as long as ~ is enchanted, equipped, and has a counter on it, ~ has \"whenever ~ deals combat damage to an opponent, "
+      "you draw that many cards and ~ deals that much damage to each other opponent.\"")
+def _kosei(card, data, text, m):
+    def active(game, perm):
+        att = [x for pl in game.players for x in pl.battlefield if getattr(x, "enchanting", None) is perm]
+        ench = any("aura" in {s.lower() for s in x.card.subtypes} for x in att)
+        equip = any("equipment" in {s.lower() for s in x.card.subtypes} for x in att)
+        return ench and equip and _ctr_total(perm) > 0
+
+    def tr(game, perm, defender=None, amount=0, **kw):
+        ctrl = perm.controller
+        if not active(game, perm) or defender is None or defender not in game.opponents(ctrl) or amount <= 0:
+            return
+        ctrl.draw(amount, game)
+        for o in game.opponents(ctrl):
+            if o is not defender:
+                game.deal_damage(perm, o, amount)
+    _trig(card, "combat_damage_to_player", tr)
+
+
+_DRAW_EVENTS = ("draw", "opp_draw")
+
+
+@line("if a player drawing a card causes a triggered ability of a permanent you control to trigger, that ability triggers "
+      "an additional time.")
+def _krang_double(card, data, text, m):
+    card.draw_trigger_extra = 1
+
+
+@line("whenever a player draws their second card each turn, put a +1/+1 counter on ~.")
+def _krang_second(card, data, text, m):
+    def tr(game, perm, player=None, count=0, **kw):
+        if count == 2 and _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "any_draw", tr)
+
+
+@line("at the beginning of each end step, if you gained life this turn, distribute up to that many +1/+1 counters among "
+      "any number of other target creatures.")
+def _lathiel(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        n = _gained(game, ctrl)
+        if n <= 0:
+            return
+        _distribute(game, ctrl, n, _good_creatures(ctrl, lambda pm: pm is not perm),
+                    "Repartí contadores +1/+1 entre otras criaturas", bot_spread=True)
+    _trig(card, "each_end_step", tr)
+
+
+@line("at the beginning of each player's upkeep, that player may put a doom counter on this artifact or remove a doom "
+      "counter from it. then if it has three or more doom counters on it, sacrifice this artifact. when you do, it deals "
+      "6 damage to each creature.")
+def _lavabrink(card, data, text, m):
+    def tr(game, perm, active=None, **kw):
+        if active is None or not _on(perm):
+            return
+        ctrl = perm.controller
+
+        def check():
+            if perm.counters.get("doom", 0) >= 3 and _on(perm):
+                game.to_graveyard(perm, "sacrificio (Lavabrink Floodgates)")
+                for pl in game.players:
+                    for pm in list(pl.creatures()):
+                        game.deal_damage(perm, pm, 6)
+                game.sba()
+
+        def add():
+            game.add_counters(perm, "doom", 1, by=active)
+            check()
+
+        def rem():
+            if perm.counters.get("doom", 0) > 0:
+                perm.counters["doom"] -= 1
+            check()
+        opts = [("Poner un contador de condena", add)] + ([("Quitar un contador de condena", rem)]
+                                                          if perm.counters.get("doom", 0) > 0 else [])
+        if _hu(game, active):
+            _choose(game, active, f"{perm.name}: ¿qué hacés?", opts, lambda f: f(), allow_none=True, on_none=check)
+            return
+        mine = sum(pm.power for pm in active.creatures())
+        theirs = sum(pm.power for o in game.opponents(active) for pm in o.creatures())
+        if theirs > mine + 3:
+            add()
+        elif mine > theirs and perm.counters.get("doom", 0) > 0:
+            rem()
+        else:
+            check()
+        del ctrl
+    _trig(card, "each_upkeep", tr)
+
+
+@line("whenever an opponent draws a card except the first one they draw in each of their draw steps, put a +1/+1 counter "
+      "on ~.")
+def _leela(card, data, text, m):
+    def tr(game, perm, player=None, step_first=False, **kw):
+        if player is None or player is perm.controller or player not in game.opponents(perm.controller):
+            return
+        if step_first:
+            return                       # la primera que roba en su paso de robo no cuenta
+        if _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "any_draw", tr)
+
+
+@line("legolas can't be blocked by creatures with power 2 or less.")
+def _legolas_evasion(card, data, text, m):
+    card.unblock_power_le = 2
+
+
+@line("whenever another legendary creature you control enters, put a +1/+1 counter on legolas.")
+def _legolas_grow(card, data, text, m):
+    def tr(game, perm, entered=None, **kw):
+        if entered is not None and entered is not perm and entered.controller is perm.controller \
+                and entered.card.is_legendary() and _on(perm):
+            game.add_counters(perm, "+1/+1", 1)
+    _trig(card, "creature_enters", tr)
+
+
+@line("at the beginning of combat on your turn, if you've cast a noncreature spell this turn, put a +1/+1 counter on ~. "
+      "when you do, ~ and up to one other target creature you control can't be blocked this turn.")
+def _lockjaw(card, data, text, m):
+    def tr(game, perm, **kw):
+        ctrl = perm.controller
+        if getattr(ctrl, "_noncr_cast_turn", None) != game.turn or not _on(perm):
+            return
+        game.add_counters(perm, "+1/+1", 1)
+        perm.temp_keywords.add("unblockable")
+        _tgt(game, ctrl, _good_creatures(ctrl, lambda pm: pm is not perm), "Otra criatura tuya: no puede ser bloqueada",
+             lambda pm: pm.temp_keywords.add("unblockable"), allow_none=True)
+    _trig(card, "begin_combat", tr)
