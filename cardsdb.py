@@ -22968,6 +22968,8 @@ def _build_card_from_data_impl(data: dict) -> Card:
                     e(game, ctrl)
                 game.log(f"{perm.name}: capítulo {n}")
                 if n >= _mx:
+                    if e:                       # "whenever the final chapter ability of a Saga resolves"
+                        game.emit("saga_final", player=ctrl, perm=perm)
                     game.to_graveyard(perm, "saga completa")
 
             if re.search(r"(?im)^read ahead\b", data.get("oracle_text", "") or ""):

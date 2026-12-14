@@ -554,7 +554,7 @@ class InteractiveGame:
             return False
         me = self.human()
         incoming = [a for a in declared if self.g._def_player(a) is me]
-        if incoming and not me.lost:
+        if incoming and not me.lost and self.g.combat_chooser("block", me) is None:
             self._attacker = p
             self._declared = declared
             self.mode = "defense"

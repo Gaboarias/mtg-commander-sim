@@ -576,6 +576,9 @@ class Policy:
                         continue
                     base = ab.get("cost").cmc if ab.get("cost") else 0
                     xv = min(10, max(0, me.available_mana() - base))
+                    if ab.get("x_tap"):          # "Tap X untapped artifacts you control"
+                        xv = min(xv, sum(1 for _q in me.battlefield if _q is not perm and not _q.tapped
+                                         and ab["x_tap"] in _q.card.types))
                     if xv < 1:
                         continue        # sin maná para X no aporta nada
                 # marcar ANTES de activar: si la activación pausa (ReactionPause),
