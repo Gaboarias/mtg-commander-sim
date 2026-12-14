@@ -1675,7 +1675,7 @@ class InteractiveGame:
                             "zone": f"hand_ability:{_k}", "cost": _cost_str_cost(_ha["cost"]),
                             "target_spec": _hs, "target_count": _ha.get("target_count", 1),
                             "targets": _ht, "modes": [], "mode_pick": 1})
-                _cy = getattr(c, "cycling", None)
+                _cy = self.g.cycling_cost(p, c) if hasattr(self.g, "cycling_cost") else getattr(c, "cycling", None)
                 if _cy and p.can_pay(_cy):
                     casts.append({
                         "i": i, "name": f"{c.name} (ciclar)", "zone": "cycle",

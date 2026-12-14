@@ -874,6 +874,7 @@ def _do_connive(game, perm, n=1):
     if added:
         game.add_counters(perm, "+1/+1", added)
     game.log(f"{perm.name} connive {n} (+{added}/+{added})")
+    game.emit("connives", player=ctrl, perm=perm)      # "whenever a creature you control connives"
 
 
 def _goad_effect():
@@ -11371,10 +11372,7 @@ def _atomic_effect(text):
         _e2 = _effect_any(m.group(4)) if m.group(4) else None
         if _e1 is not None and (m.group(4) is None or _e2 is not None):
             def eff_flip(game, ctrl, *a, _w1=m.group(1) == "win", _a=_e1, _b=_e2, **kw):
-                won = game.rng.random() < 0.5
-                game.log(f"{ctrl.name} tira una moneda: {'gana' if won else 'pierde'}")
-                if won:
-                    game.emit("flip_won", player=ctrl)
+                won = game.flip_coin(ctrl)
                 if won == _w1:
                     _a(game, ctrl, *a)
                 elif _b is not None:

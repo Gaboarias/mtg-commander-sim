@@ -605,6 +605,7 @@ def _connive(game, perm):
     if not card.is_land():
         game.add_counters(perm, "+1/+1", 1)
     game.log(f"{ctrl.name}: Kang connive (descarta {card.name})")
+    game.emit("connives", player=ctrl, perm=perm)
 
 
 def _kang_attacks(game, perm, **kw):

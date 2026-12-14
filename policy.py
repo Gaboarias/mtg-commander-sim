@@ -176,7 +176,7 @@ class Policy:
                 continue
             # Cycling: si estoy inundado (>=6 tierras en juego) y la carta ciclable es
             # una tierra, la ciclo por una carta nueva (sin riesgo de tirar algo bueno).
-            cy = getattr(card, "cycling", None)
+            cy = game.cycling_cost(me, card) if hasattr(game, "cycling_cost") else getattr(card, "cycling", None)
             if (not nov and cy and card.is_land() and me.can_pay(cy)
                     and sum(1 for pm in me.battlefield if pm.card.is_land()) >= 6):
                 game.cycle_card(me, card)
