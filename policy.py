@@ -211,7 +211,8 @@ class Policy:
             # completo pero sí el coste de evoke, la lanzo por evoke (ETB + sacrificio).
             ev = getattr(card, "evoke_cost", None)
             if (not nov and ev and card.on_etb and me.can_pay(ev)
-                    and not (card.cost and me.can_pay(card.cost))):
+                    and not (card.cost and me.can_pay(card.cost))
+                    and (getattr(card, "evoke_ai", None) is None or card.evoke_ai(game, me))):
                 game.cast_evoke(me, card)
                 continue
             # Adventure: si puedo pagar la aventura pero aún no la criatura, lanzo la

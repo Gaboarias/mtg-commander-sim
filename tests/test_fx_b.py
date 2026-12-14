@@ -541,3 +541,506 @@ def test_crackling_spellslinger_storm():
     g.cast(me, s)
     run(g)
     assert len(hits) == 2
+
+
+# --------------------------------------------------------------------------- #
+# C (cont.) – F
+# --------------------------------------------------------------------------- #
+
+def _instant(name="Zap", cost="R", fn=None):
+    c = build(name, "{" + "}{".join(cost) + "}", "Instant", "Draw a card.")
+    if fn is not None:
+        c.on_cast_resolve = fn
+    return c
+
+
+def test_creative_technique_casts_free():
+    g, me, ops = new_game()
+    me.library = [bear("Only")]
+    real("Creative Technique").on_cast_resolve(g, me, [])
+    run(g)
+    assert any(pm.name == "Only" for pm in me.battlefield)
+
+
+def test_cryptic_pursuit_face_down_dies():
+    g, me, ops = new_game()
+    put(g, real("Cryptic Pursuit"), me)
+    hit = _instant("Hidden")
+    px = g._face_down_proxy(hit, me, "manifest")
+    pm = g.move_to_battlefield(px, me)
+    run(g)
+    g.destroy(pm)
+    run(g)
+    assert hit in me.exile_play and hit._ep_cond(g, me, hit)
+
+
+def test_curie_copies_exiled_artifact_creature():
+    g, me, ops = new_game()
+    cu = put(g, real("Curie, Emergent Intelligence"), me)
+    art = put(g, build("Golem", "{4}", "Artifact Creature — Golem", "", 4, 4), me)
+    give_lands(g, me, 2, (U,))
+    idx = next(i for i, ab in enumerate(cu.card.activated_abilities) if ab.get("pay"))
+    assert g.activate_ability(cu, idx)
+    run(g)
+    assert cu.name == "Golem" and cu.power == 4 and art not in me.battlefield
+    n0 = len(me.hand)
+    g.deal_damage(cu, ops[0], 4, combat=True)
+    run(g)
+    assert len(me.hand) == n0 + 4
+
+
+def test_curse_of_clinging_webs():
+    g, me, ops = new_game()
+    cw = put(g, real("Curse of Clinging Webs"), me)
+    cw.enchanting_player = ops[0]
+    o = put(g, bear("O"), ops[0])
+    g.destroy(o)
+    run(g)
+    assert o.card in ops[0].exile and any(pm.name == "Spider" for pm in me.battlefield)
+
+
+def test_curse_of_unbinding():
+    g, me, ops = new_game()
+    cu = put(g, real("Curse of Unbinding"), me)
+    cu.enchanting_player = ops[0]
+    ops[0].library.append(bear("Found"))
+    ops[0].library.append(land("Forest", [G], basic=True))
+    g.emit("each_upkeep", active=ops[0])
+    run(g)
+    assert any(pm.name == "Found" for pm in me.battlefield) and any(c.is_land() for c in ops[0].graveyard)
+
+
+def test_dance_of_the_manse_big_x_animates():
+    g, me, ops = new_game()
+    a = artifact("Relic")
+    me.graveyard.append(a)
+    g.spell_x = 6
+    real("Dance of the Manse").on_cast_resolve(g, me, [])
+    pm = next(x for x in me.battlefield if x.name == "Relic")
+    assert pm.is_creature() and pm.power == 4
+
+
+def test_dance_with_calamity_casts_under_13():
+    g, me, ops = new_game()
+    me.library = [bear(f"B{i}") for i in range(3)]
+    real("Dance with Calamity").on_cast_resolve(g, me, [])
+    run(g)
+    assert sum(1 for pm in me.battlefield if pm.name.startswith("B")) >= 1
+
+
+def test_danse_macabre_returns_creatures():
+    g, me, ops = new_game()
+    put(g, bear("Mine", p=1, t=1), me)
+    put(g, bear("Theirs", p=5, t=5), ops[0])
+    real("Danse Macabre").on_cast_resolve(g, me, [])
+    run(g)
+    assert any(pm.name in ("Mine", "Theirs") for pm in me.battlefield)
+
+
+def test_dark_impostor_gets_abilities():
+    g, me, ops = new_game()
+    di = put(g, real("Dark Impostor"), me)
+    o = put(g, build("Pinger", "{1}{R}", "Creature — Shaman", "{T}: This creature deals 1 damage to any target.",
+                     1, 1), ops[0])
+    give_lands(g, me, 6, (B,))
+    idx = next(i for i, ab in enumerate(di.card.activated_abilities) if "xil" in ab["label"].lower())
+    assert g.activate_ability(di, idx, targets=[o])
+    run(g)
+    assert o.card in ops[0].exile and len(di._exiled_with) == 1
+    assert any(ab.get("fxb_share") for ab in di.card.activated_abilities)
+
+
+def test_day_of_the_dragons_returns():
+    g, me, ops = new_game()
+    b = put(g, bear("Mine"), me)
+    dd = put(g, real("Day of the Dragons"), me)
+    assert b not in me.battlefield and any(pm.name == "Dragon" for pm in me.battlefield)
+    g.destroy(dd)
+    run(g)
+    assert any(pm.name == "Mine" for pm in me.battlefield) and not any(pm.name == "Dragon" for pm in me.battlefield)
+
+
+def test_dead_mans_chest():
+    g, me, ops = new_game()
+    o = put(g, bear("Victim", p=2, t=2), ops[0])
+    ch = put(g, real("Dead Man's Chest"), me)
+    assert ch.enchanting is o
+    ops[0].library += [bear("A"), _instant("B")]
+    g.destroy(o)
+    run(g)
+    assert {c.name for c in me.exile_play} >= {"A", "B"}
+
+
+def test_deeproot_historian_retrace():
+    g, me, ops = new_game()
+    put(g, real("Deeproot Historian"), me)
+    mf = bear("Fish", subtypes=("Merfolk",))
+    me.graveyard.append(mf)
+    me.hand.append(land("Forest", [G], basic=True))
+    give_lands(g, me, 2)
+    assert g.play_from_graveyard(me, mf)
+    run(g)
+    assert any(pm.name == "Fish" for pm in me.battlefield) and not me.hand
+
+
+def test_deluge_of_doom():
+    g, me, ops = new_game()
+    o = put(g, bear("O", p=3, t=3), ops[0])
+    me.graveyard += [bear(), artifact(), land("Forest", [G], basic=True)]
+    real("Deluge of Doom").on_cast_resolve(g, me, [])
+    run(g)
+    assert o not in ops[0].battlefield
+
+
+def test_ground_seal_stops_gy_targeting():
+    g, me, ops = new_game()
+    put(g, real("Ground Seal"), me)
+    me.graveyard.append(bear("Dead"))
+    real("Continue?").on_cast_resolve(g, me, [])
+    assert not any(pm.name == "Dead" for pm in me.battlefield)
+
+
+def test_descendants_path():
+    g, me, ops = new_game()
+    put(g, bear("Elf1", subtypes=("Elf",)), me)
+    put(g, real("Descendants' Path"), me)
+    me.library.append(bear("Elf2", subtypes=("Elf",)))
+    g.emit("upkeep", player=me)
+    run(g)
+    assert any(pm.name == "Elf2" for pm in me.battlefield)
+    me.library.append(bear("Orc", subtypes=("Orc",)))
+    g.emit("upkeep", player=me)
+    run(g)
+    assert me.library[0].name == "Orc"
+
+
+def test_desert_warfare_returns_desert():
+    g, me, ops = new_game()
+    put(g, real("Desert Warfare"), me)
+    d = land("Desert", [G])
+    d.subtypes = {"Desert"}
+    me.hand.append(d)
+    me.hand.remove(d)
+    g.discard_card(me, d)
+    run(g)
+    g.emit("end_step", player=me)
+    run(g)
+    assert any(pm.card is d for pm in me.battlefield)
+
+
+def test_diabolic_servitude():
+    g, me, ops = new_game()
+    me.graveyard.append(bear("Back"))
+    ds = put(g, real("Diabolic Servitude"), me)
+    b = next(pm for pm in me.battlefield if pm.name == "Back")
+    g.destroy(b)
+    run(g)
+    assert b.card in me.exile and ds.card in me.hand
+
+
+def test_disa():
+    g, me, ops = new_game()
+    di = put(g, real("Disa the Restless"), me)
+    goyf = bear("Goyf", subtypes=("Lhurgoyf",))
+    me.library.append(goyf)
+    import cards
+    cards.mill(g, me, 1)
+    run(g)
+    assert any(pm.card is goyf for pm in me.battlefield)
+    g._dmg_step = 1
+    g.deal_damage(di, ops[0], 5, combat=True)
+    run(g)
+    assert any(pm.name == "Tarmogoyf" for pm in me.battlefield)
+
+
+def test_dogged_detective():
+    g, me, ops = new_game()
+    dd = real("Dogged Detective")
+    me.graveyard.append(dd)
+    ops[0].draw(2, g)
+    run(g)
+    assert dd in me.hand
+
+
+def test_dont_blink():
+    g, me, ops = new_game()
+    real("Don't Blink").on_cast_resolve(g, me, [])
+    b = bear("Blinker")
+    me.exile.append(b)
+    me.exile.remove(b)
+    assert g.move_to_battlefield(b, me) is None and b in me.library
+
+
+def test_dragon_man():
+    g, me, ops = new_game()
+    me.graveyard.append(build("Big", "{6}", "Artifact", ""))
+    dm = real("Dragon Man, Reformed Robot")
+    me.graveyard.append(dm)
+    me.hand.append(bear("Fodder"))
+    give_lands(g, me, 4, (W,))
+    for c in me.battlefield:
+        c.card.produces = (lambda perm, pl: {"W": 1, "U": 1})
+    assert g.play_from_graveyard(me, dm)
+    run(g)
+    pm = next(x for x in me.battlefield if x.card is dm)
+    assert pm.power == 6 and not me.hand
+
+
+def test_eerie_interlude():
+    g, me, ops = new_game()
+    b = put(g, bear("Me"), me)
+    real("Eerie Interlude").on_cast_resolve(g, me, [])
+    assert b not in me.battlefield
+    for fn in list(g.delayed_end):
+        g.delayed_end.remove(fn)
+        fn(g)
+    assert any(pm.name == "Me" for pm in me.battlefield)
+
+
+def test_elsha_casts_noncreature_from_top():
+    g, me, ops = new_game()
+    put(g, real("Elsha of the Infinite"), me)
+    me.library.append(_instant("TopSpell"))
+    assert g.castable_from_top(me) is not None
+    me.library.append(bear("TopBear"))
+    assert g.castable_from_top(me) is None
+
+
+def test_emet_selch_casts_from_gy():
+    g, me, ops = new_game()
+    put(g, real("Emet-Selch of the Third Seat"), me)
+    hits = []
+    s = sorcery("Again", "R", fn=lambda gg, c, t: hits.append(1))
+    me.graveyard.append(s)
+    give_lands(g, me, 1, (R,))
+    ops[0].life -= 1
+    run(g)
+    assert hits and s in me.exile
+    ops[0].life -= 1
+    run(g)
+    assert len(hits) == 1
+
+
+def test_endurance_and_fury_evoke():
+    g, me, ops = new_game()
+    ops[0].graveyard += [bear(f"G{i}") for i in range(6)]
+    put(g, real("Endurance"), me)
+    assert not ops[0].graveyard and len(ops[0].library) == 46
+    fu = real("Fury")
+    assert fu.evoke_exile == "R"
+    me.hand += [fu, build("Red", "{R}", "Instant", "Draw a card.")]
+    put(g, bear("O", p=2, t=2), ops[0])
+    assert g.cast_evoke(me, fu)
+    run(g)
+    assert any(c.name == "Red" for c in me.exile) and fu in me.graveyard
+
+
+def test_enigma_sphinx_third_from_top():
+    g, me, ops = new_game()
+    es = put(g, real("Enigma Sphinx"), me)
+    g.destroy(es)
+    run(g)
+    assert me.library[-3] is es.card
+
+
+def test_ensnared_by_the_mara():
+    g, me, ops = new_game()
+    ops[0].library += [bear("A", "3G"), bear("B", "3G"), bear("C", "3G"), bear("D", "3G")]
+    l0 = ops[0].life
+    real("Ensnared by the Mara").on_cast_resolve(g, me, [])
+    run(g)
+    assert ops[0].life == l0 - 16
+
+
+def test_eon_frolicker():
+    g, me, ops = new_game()
+    ef = real("Eon Frolicker")
+    me.hand.append(ef)
+    give_lands(g, me, 4, (U,))
+    g.cast(me, ef)
+    run(g)
+    assert g.extra_turns == [ops[0]]
+    o = put(g, bear("O", p=3, t=3), ops[0])
+    l0 = me.life
+    g.deal_damage(o, me, 3)
+    assert me.life == l0
+    assert me not in g.targetable_opponents(ops[0])
+
+
+def test_espers_to_magicite():
+    g, me, ops = new_game()
+    ops[0].graveyard += [bear("Beast"), land("Forest", [G], basic=True)]
+    real("Espers to Magicite").on_cast_resolve(g, me, [])
+    tok = next(pm for pm in me.battlefield if pm.name == "Beast")
+    assert tok.is_token and not tok.is_creature() and "artifact" in tok.card.types and not ops[0].graveyard
+
+
+def test_estrids_invocation_copies():
+    g, me, ops = new_game()
+    put(g, build("Glory", "{2}{W}", "Enchantment", "Creatures you control get +1/+1."), me)
+    ei = put(g, real("Estrid's Invocation"), me)
+    assert ei.name == "Glory"
+    g.emit("upkeep", player=me)
+    run(g)
+    assert sum(1 for pm in me.battlefield if pm.name == "Glory") == 2
+
+
+def test_ethereal_forager_returns_delved():
+    g, me, ops = new_game()
+    s = _instant("Delved")
+    me.graveyard += [s] + [bear(f"x{i}") for i in range(4)]
+    me.graveyard.remove(s)
+    me.graveyard.append(s)
+    ef = real("Ethereal Forager")
+    me.hand.append(ef)
+    give_lands(g, me, 2, (U,))
+    assert g.cast(me, ef)
+    run(g)
+    pm = next(x for x in me.battlefield if x.card is ef)
+    assert s in me.exile
+    pm.summoning_sick = False
+    g._declare_attackers(me, [(pm, ops[0])])
+    run(g)
+    assert s in me.hand
+
+
+def test_evendo_brushrazer():
+    g, me, ops = new_game()
+    put(g, real("Evendo Brushrazer"), me)
+    me.library.append(bear("Exiled"))
+    b = put(g, bear("Sac"), me)
+    g.to_graveyard(b, "sacrificio")
+    run(g)
+    c = next(x for x in me.exile_play if x.name == "Exiled")
+    give_lands(g, me, 2)
+    assert g.play_from_exile(me, c)
+
+
+def test_evercoat_ursine_hideaway():
+    g, me, ops = new_game()
+    me.library += [bear(f"H{i}") for i in range(6)]
+    ev = put(g, real("Evercoat Ursine"), me)
+    assert len(ev._exiled_with) == 2
+    g.deal_damage(ev, ops[0], 6, combat=True)
+    run(g)
+    assert sum(1 for pm in me.battlefield if pm.name.startswith("H")) == 1
+
+
+def test_extract_power():
+    g, me, ops = new_game()
+    real("Extract Power").on_cast_resolve(g, me, [])
+    assert len(me.exile_play) == 2 and all(c._play_cost.cmc == 0 for c in me.exile_play)
+
+
+def test_eye_of_duskmantle():
+    g, me, ops = new_game()
+    put(g, real("Eye of Duskmantle"), me)
+    me.library.append(bear("Surv", "2G"))
+    c = me.library[-1]
+    c._surveil_turn, c._surveil_by = g.turn, me.name
+    me.library.pop()
+    me.graveyard.append(c)
+    l0 = me.life
+    assert g.play_from_graveyard(me, c)
+    run(g)
+    assert me.life == l0 - 3 and any(pm.card is c for pm in me.battlefield)
+
+
+def test_farid_scrap():
+    g, me, ops = new_game()
+    put(g, real("Farid, Enterprising Salvager"), me)
+    a = put(g, artifact(), me)
+    g.destroy(a)
+    run(g)
+    assert any(pm.name == "Scrap" for pm in me.battlefield)
+
+
+def test_fear_of_burning_alive_delirium():
+    g, me, ops = new_game()
+    fb = put(g, real("Fear of Burning Alive"), me)
+    o = put(g, bear("O", p=2, t=4), ops[0])
+    run(g)
+    me.graveyard += [bear(), artifact(), land("Forest", [G], basic=True), _instant()]
+    g.deal_damage(fb, ops[0], 4)
+    run(g)
+    assert o not in ops[0].battlefield
+
+
+def test_fell_shepherd():
+    g, me, ops = new_game()
+    fs = put(g, real("Fell Shepherd"), me)
+    b = put(g, bear("Died"), me)
+    g.destroy(b)
+    run(g)
+    g.deal_damage(fs, ops[0], 8, combat=True)
+    run(g)
+    assert b.card in me.hand
+
+
+def test_fevered_suspicion():
+    g, me, ops = new_game()
+    ops[0].library.append(bear("Theirs"))
+    real("Fevered Suspicion").on_cast_resolve(g, me, [])
+    run(g)
+    pm = next(x for x in me.battlefield if x.name == "Theirs")
+    g.destroy(pm)
+    run(g)
+    assert any(c.name == "Theirs" for c in ops[0].graveyard)
+
+
+def test_fiend_of_the_shadows():
+    g, me, ops = new_game()
+    fs = put(g, real("Fiend of the Shadows"), me)
+    ops[0].hand.append(bear("InHand"))
+    g.deal_damage(fs, ops[0], 3, combat=True)
+    run(g)
+    assert any(c.name == "InHand" for c in me.exile_play)
+
+
+def test_filigree_racer_jump_start():
+    g, me, ops = new_game()
+    fr = put(g, real("Filigree Racer"), me)
+    assert me.energy == 4
+    s = _instant("Jumpy")
+    me.graveyard.append(s)
+    me.hand += [bear("D1"), bear("D2")]
+    fr.card.types.add("creature")
+    fr.summoning_sick = False
+    g._declare_attackers(me, [(fr, ops[0])])
+    run(g)
+    assert g.gy_play_of(me, s).get("mode") == "jump-start"
+    give_lands(g, me, 1, (R,))
+    assert g.play_from_graveyard(me, s)
+    run(g)
+    assert s in me.exile and len(me.hand) <= 2
+
+
+def test_finale_of_promise_x10_copies():
+    g, me, ops = new_game()
+    hits = []
+    me.graveyard.append(sorcery("Big", "R", fn=lambda gg, c, t: hits.append("s")))
+    me.graveyard.append(_instant("Fast", "R", fn=lambda gg, c, t: hits.append("i")))
+    g.spell_x = 10
+    real("Finale of Promise").on_cast_resolve(g, me, [])
+    run(g)
+    assert hits.count("s") == 3 and hits.count("i") == 3
+
+
+def test_florian():
+    g, me, ops = new_game()
+    put(g, real("Florian, Voldaren Scion"), me)
+    ops[0].life -= 3
+    me.library += [bear("F1"), bear("F2"), bear("F3")]
+    g.emit("main2", player=me)
+    run(g)
+    assert len(me.exile_play) == 1 and len(me.library) == 42
+
+
+def test_foreboding_steamboat():
+    g, me, ops = new_game()
+    a, b = put(g, bear("A"), ops[0]), put(g, bear("B"), ops[0])
+    sb = put(g, real("Foreboding Steamboat"), me)
+    assert a not in ops[0].battlefield and b not in ops[0].battlefield
+    g.destroy(sb)
+    run(g)
+    assert {"A", "B"} <= {pm.name for pm in ops[0].battlefield}

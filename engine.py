@@ -113,6 +113,10 @@ def prot_matches(quals, src) -> bool:
             return True
         if q in _PROT_TYPES and _PROT_TYPES[q] in types:
             return True
+        if q.startswith("player:"):          # "protection from <jugador>" (Eon Frolicker)
+            _c = getattr(src, "controller", None)
+            if _c is not None and getattr(_c, "name", None) == q[7:]:
+                return True
     return False
 
 
@@ -618,6 +622,9 @@ class Permanent:
                 t = getattr(pm, "_prot_grant", None)
                 if t and not pm.abilities_off():
                     q.add(t)
+        if self.controller is not None and "planeswalker" in self.card.types and \
+                self.controller.__dict__.get("_prot_players_pw"):
+            q |= self.controller.player_prots()
         return q
 
     def loyalty_abils(self):
@@ -820,6 +827,17 @@ class _ExileList(list):
         super().extend(cs)
         self._note(cs)
 
+    def remove(self, c):
+        super().remove(c)
+        if hasattr(c, "__dict__"):
+            c.__dict__["_just_left_exile"] = True    # "enter from exile" (lo consume la entrada)
+
+    def pop(self, i=-1):
+        c = super().pop(i)
+        if hasattr(c, "__dict__"):
+            c.__dict__["_just_left_exile"] = True
+        return c
+
     def __reduce_ex__(self, proto):
         return (_ExileList, (self.owner, list(self)))
 
@@ -925,6 +943,15 @@ class Player:
                     n += 1
         return n
 
+    def player_prots(self) -> set:
+        """'Until your next turn, you … gain protection from that player': {"player:<nombre>"}
+        mientras no empiece el próximo turno de este jugador (`_prot_players` = {nombre: turnos})."""
+        pp = self.__dict__.get("_prot_players")
+        if not pp:
+            return set()
+        n = self.__dict__.get("_own_turns", 0)
+        return {"player:" + nm for nm, n0 in pp.items() if n0 == n}
+
     def has_hexproof(self) -> bool:
         """'You have hexproof' (Leyline of Sanctity, Aegis of the Gods…)."""
         if self.__dict__.get("_life_lock"):
@@ -934,6 +961,7 @@ class Player:
 
     def protections(self) -> set:
         q = {"everything"} if self.__dict__.get("_life_lock") else set()
+        q |= self.player_prots()
         for pm in self.battlefield:
             t = getattr(pm, "_prot_grant", None)
             if t and not pm.abilities_off():
@@ -2066,7 +2094,7 @@ class Game:
     # -- objetivos (P2.2) ------------------------------------------------- #
     def targetable_opponents(self, p: "Player") -> list:
         """Rivales que pueden ser objetivo (sin 'you have hexproof')."""
-        return [o for o in self.opponents(p) if not o.has_hexproof()]
+        return [o for o in self.opponents(p) if not o.has_hexproof() and "player:" + p.name not in o.player_prots()]
 
     def can_target(self, caster: "Player", perm: "Permanent") -> bool:
         """Reglas de objetivo. hexproof/protección: no puede ser objetivo de un
@@ -2080,6 +2108,8 @@ class Game:
                 or getattr(self, "_resolving_card", None)
             if src is not None and prot_matches(_pq, src):
                 return False             # protección: no puede ser objetivo de esa fuente (ni propia)
+            if caster is not None and "player:" + caster.name in _pq:
+                return False             # protección de un jugador (Eon Frolicker)
             if src is None and "everything" in _pq:
                 return False
         if perm.controller is caster:
@@ -2690,6 +2720,17 @@ class Game:
             (owner.command if self.commander_owner(card) else owner.exile).append(card)
             self.log(f"{card.name} se exilia en vez de entrar (Containment Priest)")
             return None
+        _from_ex = (not is_token) and (bool(card.__dict__.pop("_just_left_exile", False)) or (
+            getattr(card, "_resolving_cast", False) and getattr(card, "_cast_from", None) == "exile"))
+        if _from_ex and card.is_creature() and getattr(self, "_exile_enter_shuffle_turn", None) == self.turn:
+            # Don't Blink: "if one or more creatures would enter from exile or after being cast from exile,
+            # their owners shuffle them into their libraries instead"
+            _ow = self.owner_of(card, player)
+            card.__dict__.pop("_just_left_gy", None)
+            _ow.library.append(card)
+            self.rng.shuffle(_ow.library)
+            self.log(f"{card.name} se baraja en la biblioteca de {_ow.name} en vez de entrar")
+            return None
         perm = Permanent(card, player, is_token=is_token)
         perm.game = self
         perm._from_gy = (not is_token) and bool(card.__dict__.pop("_just_left_gy", False))
@@ -2715,6 +2756,8 @@ class Game:
             self._any_all_types = True
         if getattr(card, "gy_replace", None):
             self._any_gy_replace = True
+        if getattr(card, "sba_sync", None) is not None:
+            self._any_sba_sync = True
         if getattr(card, "sac_no_creatures", False):
             self._any_sac_nocr = True
         if getattr(card, "draw_lock", None) or getattr(card, "draw_cap_opp", 0):
@@ -3186,6 +3229,8 @@ class Game:
                             else getattr(self, "_dep_kind", None) or (
                                 "destroyed" if "destru" in _r else "died"))
         if any(k in _r for k in self._SAC_REASONS):
+            if not perm.is_token:
+                ctrl._ntsac_turn = self.turn                  # "if you've sacrificed a nontoken permanent this turn"
             self.emit("sacrificed", player=ctrl, perm=perm)   # "whenever you sacrifice ..."
         self.emit("other_leaves", perm=perm)
         if perm.card.on_leave:                # "cuando deja el campo" (muerte/exilio)
@@ -3297,6 +3342,7 @@ class Game:
         _gyo.graveyard.append(card)
         card._left_bf_turn = self.turn          # "whenever a permanent you control is put into a graveyard"
         self.emit("to_graveyard", player=_gyo, card=card)
+        card._bf_batch = getattr(card, "_evt_batch", None)   # este aviso fue "desde el campo"
         if getattr(perm, "_earthbent", False) and card in ctrl.graveyard:
             ctrl.graveyard.remove(card)
             np = self.move_to_battlefield(card, ctrl)
@@ -3464,7 +3510,9 @@ class Game:
             return
         # protección (DEBT: daño): de un color/tipo/todo — se previene todo el daño de esa fuente
         _pq = target.protections() if hasattr(target, "protections") else None
-        if _pq and (prot_matches(_pq, source) or ("everything" in _pq)) and not getattr(self, "no_prevention_turn", False):
+        _pqc = source.controller if isinstance(source, Permanent) else getattr(self, "_fx_controller", None)
+        if _pq and (prot_matches(_pq, source) or ("everything" in _pq) or (
+                _pqc is not None and "player:" + _pqc.name in _pq)) and not getattr(self, "no_prevention_turn", False):
             self.log(f"protección: se previene el daño a {target.name}")
             return
         # Tamiyo, Upriser Crowned: daño de combate al monarca -> girar y aturdir a esas criaturas
@@ -3562,7 +3610,9 @@ class Game:
                 target._dmg_by_turn, target._dmg_by = self.turn, set()
             target._dmg_by.add(id(source))
         if self._x_listen("damage"):
-            self.emit("damage", source=source, target=target, amount=amount, combat=combat)
+            self.emit("damage", source=source, target=target, amount=amount, combat=combat,
+                      src_ctrl=(source.controller if isinstance(source, Permanent)
+                                else getattr(self, "_fx_controller", None)))
         if isinstance(target, Player):
             if amount > 0:
                 self.damaged_players.add(target)   # bloodthirst: rival dañado este turno
@@ -3875,6 +3925,14 @@ class Game:
     def sba(self):
         self._flush_gy_left()
         self._assign_sectors()
+        if getattr(self, "_any_sba_sync", False):
+            # efectos continuos que dan habilidades ("has all activated abilities of …"): cada fuente
+            # con `card.sba_sync(game, perm)` sincroniza lo que otorga
+            for _pl in self.players:
+                for _pm in list(_pl.battlefield):
+                    _sf = getattr(_pm.card, "sba_sync", None)
+                    if _sf is not None and not _pm.abilities_off():
+                        _sf(self, _pm)
         # "when this artifact has twenty or more charge counters on it, you win the game" (Darksteel Reactor)
         for _pl in self.players:
             if _pl.lost:
@@ -4619,10 +4677,13 @@ class Game:
             pm.tapped = True
         if convoke_tap:
             self.log(f"{player.name} gira {len(convoke_tap)} criatura(s) (convoke)")
+        card._delved = []
         if delve_n:
             for _ in range(delve_n):
                 if player.graveyard:
-                    player.exile.append(player.graveyard.pop())
+                    _dc = player.graveyard.pop()
+                    player.exile.append(_dc)
+                    card._delved.append(_dc)      # "cards exiled with this creature" (Ethereal Forager)
             self.log(f"{player.name} exilia {delve_n} del cementerio (delve)")
 
         # quitar de la zona de origen
@@ -4693,6 +4754,7 @@ class Game:
         card._cast_turn = self.turn
         card._cast_from = getattr(card, "_cast_zone", None) or ("hand" if card in player.hand else None)
         card.__dict__.pop("_just_left_gy", None)          # lanzada: ya no "entra desde un cementerio"
+        card.__dict__.pop("_just_left_exile", None)
         _cl = getattr(player, "_cast_log", None)      # "your first instant or sorcery spell each turn"
         if not _cl or _cl[0] != self.turn:
             _cl = player._cast_log = (self.turn, [])
@@ -4899,6 +4961,11 @@ class Game:
             _ob2 = next((o for o in reversed(self.stack) if getattr(o, "source", None) is card), None)
             if _ob2 is not None:
                 self.copy_spell_on_stack(_ob2, controller=player)
+        _coc = card.__dict__.pop("_copies_on_cast", 0)   # "copy each of those spells twice" (Finale of Promise)
+        if _coc:
+            _ob3 = next((o for o in reversed(self.stack) if getattr(o, "source", None) is card), None)
+            for _ in range(_coc if _ob3 is not None else 0):
+                self.copy_spell_on_stack(_ob3, controller=player)
         _cn = getattr(player, "_copy_next", None)   # "copy the next instant or sorcery spell you cast this turn"
         if _cn and _cn[0] == self.turn and (not _cn[1] or (_cn[1] == "instant or sorcery" and {"instant", "sorcery"} & card.types)
                                             or _cn[1] in card.types):
@@ -4944,6 +5011,9 @@ class Game:
         gb = ab.get("granted_by")
         if gb is not None and (gb not in gb.controller.battlefield or getattr(gb, "enchanting", None) is not perm):
             return False                 # habilidad otorgada por un aura/equipo que ya no está anexado
+        _gok = ab.get("grant_ok")
+        if _gok is not None and not _gok(self, perm):
+            return False                 # habilidad prestada cuya fuente ya no la otorga
         if ab.get("upkeep_only") and getattr(self, "_upkeep_of", None) is not perm.controller:
             return False                 # "activate only during your upkeep"
         lr = ab.get("level_band")
@@ -5767,7 +5837,7 @@ class Game:
             if not k or pm.abilities_off() or not self._top_ok(pm, p):
                 continue
             if k == "any" or (k == "creature" and top.is_creature()) or (
-                    k in top.types):
+                    k in top.types) or (k == "noncreature" and not top.is_creature()):
                 return top
             if k == "art_colorless" and ("artifact" in top.types or not (
                     top.cost is not None and set("WUBRG") & {x for pp in top.cost.pips for x in str(pp).upper()})):
@@ -6207,6 +6277,15 @@ class Game:
                     _g = None
                 if _g:
                     return _g
+        # permisos de JUGADOR con duración ("target … card in your graveyard gains jump-start until end of
+        # turn", "you may cast it from your graveyard this turn"): `p._gy_grants` = [fn(game, p, card)]
+        for _gf in list(p.__dict__.get("_gy_grants") or ()):
+            try:
+                _g = _gf(self, p, card)
+            except Exception:  # noqa: BLE001
+                _g = None
+            if _g:
+                return _g
         return {}
 
     # Patron cycle (Patron of the Nezumi…): "<Tipo> offering" — lanzar en cualquier momento
@@ -6517,8 +6596,17 @@ class Game:
         ec = getattr(card, "evoke_cost", None)
         if ec is None or card not in p.hand or not p.can_pay(ec):
             return False
+        _ex = getattr(card, "evoke_exile", None)       # "Evoke—Exile a green card from your hand"
+        _pool = [c for c in p.hand if c is not card and _ex in _obj_colors(c)] if _ex else []
+        if _ex and not _pool:
+            return False
         p.pay(ec)
         p.hand.remove(card)
+        if _ex:
+            _x = min(_pool, key=lambda c: (_cmc_card(c), c.is_creature()))
+            p.hand.remove(_x)
+            p.exile.append(_x)
+            self.log(f"{p.name} exilia {_x.name} de su mano (evoke)")
         self.log(f"{p.name} lanza {card.name} por evoke")
         perm = self.move_to_battlefield(card, p)   # dispara ETB
         if perm is not None and perm in p.battlefield:
