@@ -23943,6 +23943,7 @@ def _build_card_from_data_impl(data: dict) -> Card:
                         game.log(f"{ctrl.name} abre la puerta {_o.name}")
                         if _o.on_etb:
                             _o.on_etb(game, ctrl, perm)
+                        game.emit("room_full_unlock", player=ctrl, perm=perm)   # "whenever you fully unlock a Room"
                     return {"cost": other.cost or parse_cost("0"), "tap": False, "sacrifice_self": False,
                             "label": f"Abrir {other.name}", "effect": _eff, "target_spec": None, "target_count": 1,
                             "is_copy_ability": False, "sorcery_speed": True, "once": True}
