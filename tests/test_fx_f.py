@@ -371,3 +371,250 @@ def test_necron_overlord_x_tap_artifacts():
     assert ops[0].life == 38 and all(pm.tapped for pm in me.battlefield if "artifact" in pm.card.types)
     n.tapped = False
     assert not g.activate_ability(n, idx, targets=[ops[0]], x=1)
+
+
+def test_neheb_loots_and_adds_mana():
+    g, me, ops = new_game()
+    n = put(g, real("Neheb, Dreadhorde Champion"), me)
+    me.hand = [creature("Huge", "9", 9, 9), creature("Huge2", "9", 9, 9)]
+    g.deal_damage(n, ops[0], 5, combat=True)
+    run(g)
+    assert me.mana_pool == 2 and len(me.hand) == 2 and len(me.graveyard) == 2
+
+
+def test_new_perspectives_free_cycling():
+    g, me, ops = new_game()
+    put(g, real("New Perspectives"), me)
+    cyc = build("Cycler", "{3}", "Creature — Beast", "Cycling {2}", 3, 3)
+    me.hand = [cyc] + [land("Forest", [G], basic=True) for _ in range(6)]
+    assert g.cycle_card(me, cyc)
+
+
+def test_next_of_kin_puts_creature_and_returns():
+    g, me, ops = new_game()
+    big = put(g, creature("Big", "5", 5, 5), me)
+    nk = put(g, real("Next of Kin"), me)
+    nk.enchanting = big
+    me.hand.append(creature("Small", "3", 3, 3))
+    g.destroy(big)
+    run(g)
+    sm = next(pm for pm in me.battlefield if pm.name == "Small")
+    g.end_turn(me)
+    back = next((pm for pm in me.battlefield if pm.name == "Next of Kin"), None)
+    assert back is not None and back.enchanting is sm
+
+
+def test_nick_valentine_investigates():
+    g, me, ops = new_game()
+    put(g, real("Nick Valentine, Private Eye"), me)
+    a = put(g, build("Bot", "{2}", "Artifact Creature — Robot", "", 1, 1), me)
+    g.destroy(a)
+    run(g)
+    assert any(pm.name == "Clue" for pm in me.battlefield)
+
+
+def test_nightshade_assassin_reveals_black():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    me.hand = [creature("Bk1", "B", 1, 1), creature("Bk2", "1B", 1, 1)]
+    put(g, real("Nightshade Assassin"), me)
+    assert o not in ops[0].battlefield
+
+
+def test_nihiloor_drains_owner_of_stolen_attacker():
+    g, me, ops = new_game()
+    put(g, real("Nihiloor"), me)
+    st = put(g, creature("Stolen", "2", 2, 2), me)
+    st.return_to = ops[0]
+    st.summoning_sick = False
+    g._declare_attackers(me, [(st, ops[0])])
+    assert ops[0].life == 38 and me.life == 42
+
+
+def test_ninja_pizza_foods_make_mana():
+    g, me, ops = new_game()
+    import cards as _c
+    put(g, real("Ninja Pizza"), me)
+    f = _c.make_resource_token(g, me, "Food")
+    assert f in me.mana_sources() and me.pay(parse("R")) and f not in me.battlefield
+
+
+def parse(s):
+    from engine import parse_cost
+    return parse_cost(s)
+
+
+def test_noble_quarry_lure():
+    g, me, ops = new_game()
+    nq = put(g, real("Noble Quarry"), me)
+    nq.summoning_sick = False
+    b1 = put(g, creature("B1", "2", 2, 2), ops[0])
+    b2 = put(g, creature("B2", "2", 2, 2), ops[0])
+    decl = g._declare_attackers(me, [(nq, ops[0])])
+    g._after_blocks(decl)
+    assert len(nq.blocked_by) == 2
+
+
+def test_nogi_becomes_dragon():
+    g, me, ops = new_game()
+    n = put(g, real("Nogi, Draco-Zealot"), me)
+    n.summoning_sick = False
+    for i in range(3):
+        d = creature(f"D{i}", "2", 1, 1)
+        d.subtypes = {"Dragon"}
+        put(g, d, me)
+    g._declare_attackers(me, [(n, ops[0])])
+    assert (n.power, n.toughness) == (5, 5) and n.has("flying") and n.has_subtype("dragon")
+
+
+def test_noxious_ghoul_shrinks_non_zombies():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "1", 1, 1), ops[0])
+    put(g, real("Noxious Ghoul"), me)
+    assert o not in ops[0].battlefield
+
+
+def test_numot_destroys_lands():
+    g, me, ops = new_game()
+    n = put(g, real("Numot, the Devastator"), me)
+    give_lands(g, ops[0], 3)
+    give_lands(g, me, 3, colors=(R,))
+    g.deal_damage(n, ops[0], 6, combat=True)
+    run(g)
+    assert len(ops[0].lands()) == 1
+
+
+def test_nyssa_sacrifices_and_draws():
+    g, me, ops = new_game()
+    import cards as _c
+    ny = put(g, real("Nyssa of Traken"), me)
+    ny.summoning_sick = False
+    _c.make_resource_token(g, me, "Clue")
+    _c.make_resource_token(g, me, "Clue")
+    g._declare_attackers(me, [(ny, ops[0])])
+    assert len(me.hand) == 2 and not any(pm.name == "Clue" for pm in me.battlefield)
+
+
+def test_oath_of_teferi_twice():
+    g, me, ops = new_game()
+    put(g, real("Oath of Teferi"), me)
+    pw = put(g, real("Chandra, Torch of Defiance"), me)
+    assert g.activate_loyalty(pw, 0)
+    run(g)
+    assert g.activate_loyalty(pw, 0)
+    run(g)
+    assert not g.activate_loyalty(pw, 0)
+
+
+def test_obuun_animates_land():
+    g, me, ops = new_game()
+    ob = put(g, real("Obuun, Mul Daya Ancestor"), me)
+    give_lands(g, me, 1)
+    g.emit("begin_combat", player=me)
+    run(g)
+    ln = me.lands()[0]
+    assert ln.is_creature() and ln.power == ob.power and ln.has("trample")
+
+
+def test_ojutai_taps_and_freezes():
+    g, me, ops = new_game()
+    oj = put(g, real("Ojutai, Soul of Winter"), me)
+    oj.summoning_sick = False
+    o = put(g, artifact("Rock"), ops[0])
+    g._declare_attackers(me, [(oj, ops[0])])
+    assert o.tapped and o.frozen
+
+
+def test_oloro_from_command_zone():
+    g, me, ops = new_game()
+    ol = real("Oloro, Ageless Ascetic")
+    me.command.append(ol)
+    g.emit("upkeep", player=me)
+    run(g)
+    assert me.life == 42
+
+
+def test_ominous_harvest_gravestorm():
+    g, me, ops = new_game()
+    for i in range(2):
+        c = put(g, creature(f"C{i}", "1", 1, 1), me)
+        g.destroy(c)
+    assert g.bf_to_gy_this_turn() == 2
+    oh = real("Ominous Harvest")
+    assert oh.gravestorm
+    assert cast(g, me, oh, targets=[me])
+    assert len(me.hand) >= 3
+
+
+def test_one_with_the_multiverse_free_once():
+    g, me, ops = new_game()
+    put(g, real("One with the Multiverse"), me)
+    g.turn = 1
+    g.active_index = 0
+    big = creature("Big", "7", 7, 7)
+    me.hand.append(big)
+    assert g.effective_cost(me, big).cmc == 0
+    assert g.cast(me, big)
+    run(g)
+    big2 = creature("Big2", "7", 7, 7)
+    me.hand.append(big2)
+    assert g.effective_cost(me, big2).cmc == 7
+
+
+def test_open_the_way_caps_x_and_puts_lands():
+    g, me, ops = new_game()
+    ow = real("Open the Way")
+    assert ow.x_max_fn(g, me) == 2
+    g.spell_x = 2
+    ow.on_cast_resolve(g, me, [])
+    assert len(me.lands()) == 2 and all(pm.tapped for pm in me.lands())
+
+
+def test_order_of_succession_swaps():
+    g, me, ops = new_game()
+    a = put(g, creature("Mine", "1", 1, 1), me)
+    b = put(g, creature("Theirs", "5", 5, 5), ops[0])
+    real("Order of Succession").on_cast_resolve(g, me, [])
+    assert b in me.battlefield and a in ops[0].battlefield
+
+
+def test_panoptic_projektor_doubles_face_up_triggers():
+    g, me, ops = new_game()
+    put(g, real("Panoptic Projektor"), me)
+    put(g, real("Mastery of the Unseen"), me)
+    put(g, creature("C", "2", 2, 2), me)
+    g.emit("turned_face_up", player=me, perm=None)
+    run(g)
+    assert me.life == 42
+
+
+def test_pantlaza_discovers_once_per_turn():
+    g, me, ops = new_game()
+    me.library = [creature("Hit", "3", 3, 3)] + [land("Forest", [G], basic=True)]
+    put(g, real("Pantlaza, Sun-Favored"), me)
+    assert any(pm.name == "Hit" for pm in me.battlefield)
+
+
+def test_paradise_plume_gain_on_color():
+    g, me, ops = new_game()
+    pp = put(g, real("Paradise Plume"), me)
+    pp.chosen_color = "G"
+    g.emit("any_cast", caster=ops[0], card=creature("Elf", "G", 1, 1))
+    run(g)
+    assert me.life == 41
+
+
+def test_peel_from_reality_bounces_both():
+    g, me, ops = new_game()
+    a = put(g, creature("Mine", "1", 1, 1), me)
+    b = put(g, creature("Theirs", "5", 5, 5), ops[0])
+    real("Peel from Reality").on_cast_resolve(g, me, [])
+    assert a not in me.battlefield and b not in ops[0].battlefield
+    assert any(c.name == "Theirs" for c in ops[0].hand)
+
+
+def test_peema_energy():
+    g, me, ops = new_game()
+    put(g, creature("Big", "5", 6, 6), me)
+    put(g, real("Peema Aether-Seer"), me)
+    assert me.energy == 6
