@@ -6087,6 +6087,7 @@ def _devotion(p, cols):
         for pp in (getattr(pm.card.cost, "pips", None) or ()):
             if set(str(pp).upper()) & cols:
                 n += 1
+        n += getattr(pm.card, "devotion_bonus", 0) or 0     # Altar of the Pantheon
     return n
 
 
@@ -9226,7 +9227,10 @@ def _search_library_effect(keep_pred, to_battlefield=False, allow_none=True,
                for o in game.opponents(ctrl) for pm in o.battlefield):
             game.log(f"{ctrl.name} no puede buscar en bibliotecas (Stranglehold)")
             return
-        cands = [c for c in ctrl.library if keep_pred(c)]
+        if hasattr(game, "search_allowed") and not game.search_allowed(ctrl):
+            return
+        _win = game.search_window(ctrl) if hasattr(game, "search_window") else None
+        cands = [c for c in (ctrl.library[-_win:] if _win else ctrl.library) if keep_pred(c)]
         if not cands:
             game.log(f"{ctrl.name} busca en su biblioteca pero no encuentra {label}")
             game.rng.shuffle(ctrl.library)
@@ -22970,17 +22974,20 @@ def _build_card_from_data_impl(data: dict) -> Card:
                 if n >= _mx:
                     game.to_graveyard(perm, "saga completa")
 
+            # read ahead: el humano elige el capítulo inicial (los saltados no
+            # disparan); el bot empieza en el I
+            def _ra_etb(g, ctrl, perm, _run=_saga_run, _mx=_maxch):
+                _human_target_choice(g, ctrl, "etb_target", f"Read ahead: capítulo inicial de {perm.name}",
+                                     [(f"Capítulo {n}", n) for n in range(1, _mx + 1)],
+                                     lambda n, _p=perm, _c=ctrl: _run(g, _c, _p, n))
             if re.search(r"(?im)^read ahead\b", data.get("oracle_text", "") or ""):
-                # read ahead: el humano elige el capítulo inicial (los saltados no
-                # disparan); el bot empieza en el I
-                def _ra_etb(g, ctrl, perm, _run=_saga_run, _mx=_maxch):
-                    _human_target_choice(g, ctrl, "etb_target", f"Read ahead: capítulo inicial de {perm.name}",
-                                         [(f"Capítulo {n}", n) for n in range(1, _mx + 1)],
-                                         lambda n, _p=perm, _c=ctrl: _run(g, _c, _p, n))
                 card.on_etb = _ra_etb
                 card.read_ahead = True
             else:
-                card.on_etb = (lambda g, ctrl, perm, _run=_saga_run: _run(g, ctrl, perm, 1))
+                # "Sagas you control have read ahead" (Barbara Wright): `grant_read_ahead`
+                card.on_etb = (lambda g, ctrl, perm, _run=_saga_run, _ra=_ra_etb: _ra(g, ctrl, perm) if any(
+                    getattr(x.card, "grant_read_ahead", False) and not x.abilities_off() for x in ctrl.battlefield)
+                    else _run(g, ctrl, perm, 1))
 
             def _saga_upkeep(game, perm, _run=_saga_run, **_kw):
                 _run(game, perm.controller, perm, perm.counters.get("lore", 0) + 1)

@@ -1215,6 +1215,10 @@ class InteractiveGame:
         if ks and len(g._sacrifice_candidates(p, ks[1], ks[0])) >= ks[0]:
             qs.append(("kicker", "opt_cost", f"¿Kicker de {card.name}: sacrificar {ks[0]} {ks[1]}(s)?",
                        [("Sí, sacrificar", True), ("No", False)]))
+        ktp = getattr(card, "_kicker_tap", None)
+        if ktp and sum(1 for pm in p.battlefield if not pm.tapped and ktp[1](pm)) >= ktp[0]:
+            qs.append(("kicker", "opt_cost", f"¿Kicker de {card.name}: girar {ktp[2]}?",
+                       [("Sí, girar", True), ("No", False)]))
         bb = getattr(card, "_buyback_cost", 0) or 0
         if bb and p.can_pay(Cost(gen0 + bb, base.pips)):
             qs.append(("buyback", "opt_cost", f"¿Pagar buyback ({{{bb}}} más)? La carta vuelve a tu mano.",
@@ -1225,7 +1229,7 @@ class InteractiveGame:
             if pool:
                 qs.append(("bargain", "opt_cost", f"¿Bargain para {card.name}? (sacrificar un artefacto, encantamiento o ficha)",
                            [("No hacer bargain", None)] + [(f"Sacrificar {self._pm_label(pm)}", pm) for pm in pool]))
-        cas = getattr(card, "casualty", 0)
+        cas = g.casualty_of(p, card) if hasattr(g, "casualty_of") else getattr(card, "casualty", 0)
         if cas:
             pool = [pm for pm in p.creatures() if pm.power >= cas and not p.is_commander(pm.card)]
             if pool:
