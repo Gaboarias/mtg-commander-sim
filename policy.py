@@ -498,8 +498,8 @@ class Policy:
             if done is not None and perm.uid in done:
                 continue
             for j, ab in enumerate(getattr(perm.card, "activated_abilities", ()) or ()):
-                if ab.get("mana_ab"):
-                    continue            # maná flotante sin destino: el bot no lo genera suelto
+                if ab.get("mana_ab") or ab.get("bot_skip"):
+                    continue            # maná flotante sin destino / habilidad de azar que el bot no usa suelta
                 # "prepared" (mecánica Prepared): sólo mientras la criatura lo esté
                 if ab.get("prepared") and not getattr(perm, "_prepared", False):
                     continue

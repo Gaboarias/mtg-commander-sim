@@ -1312,7 +1312,7 @@ class Player:
                 self._spent_turn, self._spent_amt = _gx.turn, 0
             _b4 = self._spent_amt
             self._spent_amt += cost.cmc
-            for _th in (4, 8):
+            for _th in (4, 6, 8):
                 if _b4 < _th <= self._spent_amt:
                     for _w in self.battlefield:
                         if f"expend{_th}" in (_w.card.triggers or {}):
@@ -1331,6 +1331,11 @@ class Player:
                     self._solar_turn = g.turn      # Solar Array: el próximo artefacto gana sunburst
                 if getattr(perm.card, "mana_tap_charge", False) and perm in perm.controller.battlefield:
                     g.add_counters(perm, "charge", 1)   # Empowered Autogenerator (el X ya lo contó)
+            if any("tapped_for_mana" in (x.card.triggers or {}) for pl in g.players for x in pl.battlefield):
+                for perm in {id(x): x for x, _c, _a in plan}.values():
+                    if "artifact" in perm.card.types or perm.card.is_land():
+                        # "whenever an opponent taps an artifact for mana" (Treasure Nabber)
+                        g.emit("tapped_for_mana", player=self, perm=perm)
             for perm, _color, _amt in plan:
                 if _color in (getattr(perm.card, "pain_colors", None) or ()):
                     g.deal_damage(perm, self, 1)        # painland / Talismán: "deals 1 damage to you"
@@ -1375,7 +1380,8 @@ class StackObject:
 class Game:
     SELF_SCOPED = {"upkeep", "end_step", "draw", "landfall", "cast", "begin_combat",
                    "gain_life", "token_created", "cards_exiled", "main2", "scry", "surveil",
-                   "ring_tempts", "you_attack", "main1", "discarded", "crime"}
+                   "ring_tempts", "you_attack", "main1", "discarded", "crime",
+                   "dungeon_completed", "ventured", "land_played"}
     # descripción amigable de cada evento, para el resumen de habilidades
     EVENT_KIND = {
         "etb": "cuando algo entra al campo", "landfall": "al jugar una tierra",
@@ -6065,6 +6071,8 @@ class Game:
 
     def _unsacrificable(self, perm) -> bool:
         """Assault Suit: 'equipped creature … can't be sacrificed'."""
+        if perm.__dict__.get("_no_sac"):
+            return True                  # "this permanent can't be sacrificed" (otorgado con duración)
         return any(getattr(x.card, "suit_no_sac", False) and getattr(x, "enchanting", None) is perm
                    and not x.abilities_off() for pl in self.players for x in pl.battlefield)
 
@@ -7154,6 +7162,20 @@ class Game:
         rooms = self._DUNGEON_ROOMS[p.dungeon_kind]
         p.dungeon_room += 1
         eff = rooms[p.dungeon_room - 1]
+        _reps = 1 + sum(1 for x in p.battlefield if getattr(x.card, "room_extra", False) and not x.abilities_off())
+        for _ in range(_reps):               # "room abilities … trigger an additional time"
+            self._room_effect(p, eff)
+        self.log(f"{p.name} se aventura en el dungeon (sala {p.dungeon_room}/{len(rooms)})")
+        if p.dungeon_room >= len(rooms):
+            p.dungeon_room = 0
+            p.dungeons_completed += 1
+            self.log(f"{p.name} completa el dungeon")
+            self.emit("dungeon_completed", player=p)    # "whenever you complete a dungeon"
+        self.emit("ventured", player=p)
+        self.sba()
+
+    def _room_effect(self, p: "Player", eff):
+        import cards as _cards
         if eff == "scry" or eff == "scry2":
             n = 1 if eff == "scry" else 2
             top = p.library[-n:]
@@ -7178,12 +7200,6 @@ class Game:
                     p.library.remove(c)
                     p.hand.append(c)
                     break
-        self.log(f"{p.name} se aventura en el dungeon (sala {p.dungeon_room}/{len(rooms)})")
-        if p.dungeon_room >= len(rooms):
-            p.dungeon_room = 0
-            p.dungeons_completed += 1
-            self.log(f"{p.name} completa el dungeon")
-        self.sba()
 
     def flip_coin(self, player) -> bool:
         """Tirar una moneda: True si `player` gana. Krark's Thumb (`card.flip_twice`):
@@ -8230,6 +8246,8 @@ class Game:
             if getattr(a, "_myriad", False) and a in a.controller.battlefield:
                 a.controller.battlefield.remove(a)     # myriad: exiliar al fin del combate
                 self.log(f"Miríada: la copia de {a.name} se exilia")
+        for _fn in self.__dict__.pop("end_of_combat_fx", None) or ():
+            _fn(self)                                  # efectos "until end of combat"
         self._combat_on = False
 
     def _resolve_combat(self, p: "Player", attackers: list):

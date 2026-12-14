@@ -308,3 +308,191 @@ def test_weeping_angel_shuffles_blocker():
     g.cast(ops[0], ops[0].hand[-1])
     run(g)
     assert not wa.is_creature()
+
+
+# --------------------------------------------------------------- votos --
+def test_councils_judgment_exiles_most_voted():
+    g, me, ops = new_game(2)
+    big = cr(g, ops[0], "Big", 6, 6)
+    small = cr(g, ops[1], "Small", 1, 1)
+    real("Council's Judgment").on_cast_resolve(g, me, [])
+    run(g)
+    assert big not in ops[0].battlefield
+
+
+def test_tivit_extra_vote_and_dilemma():
+    g, me, ops = new_game()
+    tv = put(g, real("Tivit, Seller of Secrets"), me)
+    # entra: 2 votos de Tivit + 1 del rival = 3 fichas (Clue/Treasure)
+    res = [x for x in me.battlefield if x.name in ("Clue", "Treasure")]
+    assert len(res) == 3
+
+
+def test_model_of_unity_scry_after_vote():
+    g, me, ops = new_game()
+    put(g, real("Model of Unity"), me)
+    start = len(g.log_lines)
+    real("Truth or Consequences").on_cast_resolve(g, me, [])
+    run(g)
+    assert any("scry" in ln.lower() or "adivin" in ln.lower() for ln in g.log_lines[start:])
+
+
+def test_trap_the_trespassers_stuns():
+    g, me, ops = new_game()
+    v = cr(g, ops[0], "V", 3, 3)
+    real("Trap the Trespassers").on_cast_resolve(g, me, [])
+    run(g)
+    assert v.tapped and v.counters.get("stun") == 2
+
+
+def test_selvalas_stampede_wild_votes():
+    g, me, ops = new_game()
+    me.library = [creature("Elk", "G", 2, 2) for _ in range(5)]
+    me.hand = []
+    real("Selvala's Stampede").on_cast_resolve(g, me, [])
+    run(g)
+    assert sum(1 for x in me.battlefield if x.name == "Elk") == 1   # lanzador: salvaje; rival: libre
+
+
+def test_path_planeswalk_vote_runs_effect():
+    g, me, ops = new_game()
+    c = real("Path of the Enigma")
+    h = len(me.hand)
+    c.on_cast_resolve(g, me, [me])
+    run(g)
+    assert len(me.hand) == h + 4
+
+
+def test_valeyard_doubles_villainous_choice():
+    g, me, ops = new_game()
+    put(g, real("The Valeyard"), me)
+    sh = put(g, real("Midnight Crusader Shuttle"), me)
+    a, b2, c3 = cr(g, ops[0], "A", 1, 1), cr(g, ops[0], "B", 1, 1), cr(g, ops[0], "C", 1, 1)
+    sh.summoning_sick = False
+    sh.temp_creature = True
+    attack(g, me, [(sh, ops[0])])
+    run(g)
+    assert len(ops[0].creatures()) == 1                 # sacrificó dos veces
+
+
+# ------------------------------------------------------------- monedas --
+def test_krarks_thumb_and_okaun():
+    g, me, ops = new_game()
+    put(g, real("Krark's Thumb"), me)
+    ok = put(g, real("Okaun, Eye of Chaos"), me)
+    g.rng.seed(3)
+    p0 = ok.power
+    wins = g.flip_coin(me)
+    run(g)
+    assert (ok.power == p0 * 2) == wins
+
+
+def test_planar_chaos_counters_on_lost_flip():
+    g, me, ops = new_game()
+    put(g, real("Planar Chaos"), me)
+    give_lands(g, ops[0], 2)
+    lost = 0
+    for seed in range(6):
+        g.rng.seed(seed)
+        ops[0].hand.append(creature(f"Bear{seed}", "G", 2, 2))
+        for x in ops[0].battlefield:
+            x.tapped = False
+        g.cast(ops[0], ops[0].hand[-1])
+        run(g)
+        if not any(x.name == f"Bear{seed}" for x in ops[0].battlefield):
+            lost += 1
+    assert 0 < lost < 6
+
+
+def test_risky_move_changes_hands():
+    g, me, ops = new_game()
+    rm = put(g, real("Risky Move"), me)
+    cr(g, ops[0], "V", 2, 2)
+    g.emit("each_upkeep", active=ops[0])
+    run(g)
+    assert rm.controller is ops[0]
+
+
+# ------------------------------------------------------------- connive --
+def test_connive_triggers_iron_monger_and_glorious_purpose():
+    g, me, ops = new_game()
+    im = put(g, real("Iron Monger, Sadistic Tycoon"), me)
+    gp = put(g, real("Glorious Purpose"), me)
+    me.hand = [creature("X", "3", 1, 1)]
+    cardsdb._do_connive(g, im, 1)
+    run(g)
+    assert gp.counters.get("plan") == 1 and im.counters.get("+1/+1", 0) >= 2
+
+
+def test_glorious_purpose_sixth_counter():
+    g, me, ops = new_game()
+    gp = put(g, real("Glorious Purpose"), me)
+    gp.counters["plan"] = 5
+    g.add_counters(gp, "plan", 1)
+    run(g)
+    assert gp not in me.battlefield and len(me.hand) == 4
+
+
+# ------------------------------------------------------------ mazmorras --
+def test_hama_pashar_rooms_twice_and_loot_dispute_dragon():
+    g, me, ops = new_game()
+    put(g, real("Hama Pashar, Ruin Seeker"), me)
+    put(g, real("Loot Dispute"), me)
+    me.dungeon_room = 0
+    for _ in range(8):
+        g.venture(me)
+        run(g)
+        if me.dungeons_completed:
+            break
+    assert me.dungeons_completed == 1
+    assert any(x.name == "Dragon" and x.power == 5 for x in me.battlefield)
+
+
+def test_sefris_ventures_once_per_turn():
+    g, me, ops = new_game()
+    put(g, real("Sefris of the Hidden Ways"), me)
+    r0 = me.dungeon_room
+    for _ in range(2):
+        c = creature("Dead", "2", 2, 2)
+        me.graveyard.append(c)
+        g.emit("to_graveyard", player=me, card=c)
+        run(g)
+    assert me.dungeon_room == r0 + 1
+
+
+# -------------------------------------------------------------- control --
+def test_subjugate_and_dominus():
+    g, me, ops = new_game()
+    s = cr(g, ops[0], "Small", 2, 2, cost="2")
+    b = cr(g, ops[0], "Big", 5, 5, cost="5")
+    real("Subjugate the Hobbits").on_cast_resolve(g, me, [])
+    assert s.controller is me and b.controller is ops[0]
+    put(g, real("Dominus of Fealty"), me)
+    g.emit("upkeep", player=me)
+    run(g)
+    assert b.controller is me and b.has("haste")
+    g.end_turn(me)
+    assert b.controller is ops[0]
+
+
+def test_tahngarth_joins_opponent_attack():
+    g, me, ops = new_game(2)
+    th = put(g, real("Tahngarth, First Mate"), me)
+    th.tapped = True
+    a = cr(g, ops[0], "A", 2, 2)
+    dec = attack(g, ops[0], [(a, ops[1])])
+    run(g)
+    assert th in dec and th.controller is ops[0] and th.attacking is ops[1]
+    g._finish_combat(dec)
+    assert th.controller is me
+
+
+def test_treasure_nabber_steals_mana_artifact():
+    g, me, ops = new_game()
+    put(g, real("Treasure Nabber"), me)
+    from engine import Card
+    rock = Card(name="Rock", types={"artifact"}, cost=parse_cost("2"), produces=lambda pm, pl: {"C": 1})
+    rk = put(g, rock, ops[0])
+    ops[0].pay(Cost(1, ()))
+    run(g)
+    assert rk.controller is me
