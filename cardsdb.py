@@ -9092,6 +9092,8 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
                 ctrl.draw(_dn, game)
             if not _fs:                           # "whenever you scry / surveil"
                 game.emit(kind, player=ctrl)
+                if game.listens("any_scry"):      # "whenever an opponent scries / surveils"
+                    game.emit("any_scry", player=ctrl, kind=kind)
 
         def _apply(choice):
             c = looked[st["i"]]
@@ -9227,6 +9229,7 @@ def _search_library_effect(keep_pred, to_battlefield=False, allow_none=True,
                for o in game.opponents(ctrl) for pm in o.battlefield):
             game.log(f"{ctrl.name} no puede buscar en bibliotecas (Stranglehold)")
             return
+        game.note_search(ctrl)
         cands = [c for c in ctrl.library if keep_pred(c)]
         if not cands:
             game.log(f"{ctrl.name} busca en su biblioteca pero no encuentra {label}")
@@ -9280,8 +9283,8 @@ def _explore_effect():
             perm = next((x for x in perm if hasattr(x, "counters")), None)
         if not ctrl.library:
             return
-        game.emit("explored", player=ctrl, perm=perm)
         top = ctrl.library[-1]                 # ojear el tope
+        game.emit("explored", player=ctrl, perm=perm, card=top)
         if top.is_land():
             ctrl.library.pop()
             ctrl.hand.append(top)

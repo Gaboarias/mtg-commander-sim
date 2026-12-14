@@ -330,7 +330,7 @@ class Permanent:
     def __init__(self, card: Card, controller: "Player", is_token: bool = False):
         self.card = card
         self.controller = controller
-        self.tapped = False
+        self._tapped = False
         self.summoning_sick = True
         self.damage = 0
         self.counters: dict = {}
@@ -352,6 +352,19 @@ class Permanent:
         self.game = None                 # backref, lo pone move_to_battlefield
         self.activated_this_turn = False  # planeswalker: una activacion por turno
         self.enchanting = None           # si es un aura: el permanente al que anexó
+
+    @property
+    def tapped(self) -> bool:
+        return self.__dict__.get("_tapped", False)
+
+    @tapped.setter
+    def tapped(self, v):
+        old = self.__dict__.get("_tapped", False)
+        self.__dict__["_tapped"] = bool(v)
+        g = self.__dict__.get("game")
+        if v and not old and g is not None and g.__dict__.get("_any_tap_watch") and g.listens("perm_tapped"):
+            # "whenever a creature an opponent controls becomes tapped" (Rhoda): cualquier giro
+            g.emit("perm_tapped", perm=self, declaring=bool(g.__dict__.get("_declaring_attack")))
 
     @property
     def cant_block(self) -> bool:
@@ -562,11 +575,28 @@ class Permanent:
             return True                          # Maskwood Nexus: tus criaturas son de todos los tipos
         if s in {x.lower() for x in self.temp_subtypes}:
             return True
-        if self.counters.get("everything", 0) > 0:
+        if self.counters.get("everything", 0) > 0 and self._everything_applies(s):
             return True
         if self.is_creature() and getattr(self.card, "changeling", False):
             return True
         return False
+
+    def _everything_applies(self, s: str) -> bool:
+        """Contador 'everything' (Omo, Queen of Vesuva): una tierra con él es de todos los tipos
+        de tierra y una criatura no tierra, de todos los tipos de criatura — mientras haya en
+        juego un permanente que lo diga (everything_lands / everything_creatures)."""
+        g = self.game
+        if g is None:
+            return False
+        is_lt = s in _LAND_TYPES
+        if not is_lt and s in _NON_CREATURE_SUBS:
+            return False
+        flag = "everything_lands" if is_lt else "everything_creatures"
+        if is_lt and not self.card.is_land():
+            return False
+        if not is_lt and (not self.is_creature() or self.card.is_land()):
+            return False
+        return any(getattr(pm.card, flag, False) and not pm.abilities_off() for pl in g.players for pm in pl.battlefield)
 
     def _cond_kws(self) -> set:
         out = set()
@@ -700,6 +730,8 @@ class Permanent:
 # Player
 # --------------------------------------------------------------------------- #
 
+_LAND_TYPES = {"plains", "island", "swamp", "mountain", "forest", "desert", "gate", "lair", "locus", "cave",
+               "sphere", "mine", "tower", "power-plant", "urza's", "town"}
 _NON_CREATURE_SUBS = {"plains", "island", "swamp", "mountain", "forest", "equipment", "aura", "vehicle",
                       "treasure", "clue", "food", "saga", "class", "shrine", "curse", "gate", "desert"}
 
@@ -916,7 +948,8 @@ class Player:
             if not self.library:
                 self.lost = True     # perder por deckout
                 return
-            drawn = self.library.pop()
+            drawn = self.library.pop(0) if any(getattr(pm.card, "draw_bottom", False) and not pm.abilities_off()
+                                               for pm in self.battlefield) else self.library.pop()
             self.hand.append(drawn)
             drawn._drawn_turn = game.turn
             self.draws_this_turn += 1
@@ -1002,6 +1035,8 @@ class Player:
         if p._mooned():
             return {"C": 1}
         opts = p.card.produces(p, self)
+        if opts and p.card.is_land() and p.counters.get("everything", 0) > 0 and p._everything_applies("plains"):
+            opts = {c: max(opts.values()) for c in ("W", "U", "B", "R", "G")}   # Omo: todos los tipos de tierra
         if not opts or getattr(p, "game", None) is None:
             return opts
         if p.card.is_land():
@@ -1910,7 +1945,8 @@ class Game:
 
     def _expire_temp(self, kind: str, player=None):
         if kind == "eot":
-            self.temp_triggers = [e for e in self.temp_triggers if e["until"] != "eot"]
+            self.temp_triggers = [e for e in self.temp_triggers if e["until"] != "eot" and not (
+                e["until"] == "end_next" and e.get("until_player") is player and e["turn"] < self.turn)]
         else:
             self.temp_triggers = [e for e in self.temp_triggers
                                   if not (e["until"] == "next_turn" and e["owner"] is player)]
@@ -2318,6 +2354,9 @@ class Game:
                 scope = getattr(pm.card, "damage_double", None)
                 if scope == "all" or (scope == "you" and src_ctrl is pm.controller):
                     mult *= 2
+                _ddi = getattr(pm.card, "dmg_double_if", None)     # Raphael: criaturas tuyas con contadores
+                if _ddi is not None and not pm.abilities_off() and _ddi(pm, source):
+                    mult *= 2
                 tsc = getattr(pm.card, "damage_triple", None)
                 if tsc == "all" or (tsc == "you" and src_ctrl is pm.controller):
                     mult *= 3
@@ -2618,6 +2657,11 @@ class Game:
         if cards_ and self.listens("hand_exiled"):
             self.emit("hand_exiled", player=player, cards=list(cards_))
 
+    def note_search(self, player):
+        """`player` buscó en su biblioteca ("whenever an opponent searches their library")."""
+        if self.listens("library_searched"):
+            self.emit("library_searched", player=player)
+
     def listens(self, event) -> bool:
         """¿Algún permanente en juego tiene un disparo para `event`? (evita recorrer la
         pila de disparos en eventos frecuentes como poner contadores)."""
@@ -2739,6 +2783,8 @@ class Game:
             player._token_turn = self.turn      # "if you created a token this turn"
         if getattr(card, "aura_moon", False):
             self._any_moon = True
+        if "perm_tapped" in (card.triggers or {}):
+            self._any_tap_watch = True
         if getattr(card, "global_wither", False):
             self._any_gwither = True
         if getattr(card, "eq_subtype", None):
@@ -2815,6 +2861,11 @@ class Game:
                 for _k, _n in (_eco(self, _src, perm, is_token) or {}).items():
                     if _n and _n > 0:
                         perm.counters[_k] = perm.counters.get(_k, 0) + _n
+        _ecs = getattr(card, "enter_counters_self", None)   # "counters remain on ~ as it moves…" (Skullbriar)
+        if _ecs is not None:
+            for _k, _n in (_ecs(self, perm) or {}).items():
+                if _n and _n > 0:
+                    perm.counters[_k] = perm.counters.get(_k, 0) + _n
         _xe = getattr(card, "_enter_extra", None)       # "that creature enters with X additional …"
         if _xe:
             card._enter_extra = None
@@ -5311,6 +5362,9 @@ class Game:
                 _xsrc = max(_pool, key=lambda pm: sum(v for v in pm.counters.values() if v > 0), default=None)
             if _xsrc is None or xv < 1:
                 return False
+        _xrs = ab.get("x_rm_self")              # "{X}, Remove X <kind> counters from ~" (Marath)
+        if _xrs and (xv < 1 or perm.counters.get(_xrs, 0) < xv):
+            return False
         pay_cost = Cost(base_cost.generic + xv, base_cost.pips) if (xv and base_cost and ab.get("x_cost")) else base_cost
         _red, _floor1 = 0, False
         for _pm in ctrl.battlefield:
@@ -5391,6 +5445,8 @@ class Game:
                 _left -= _t
             self.log(f"{ctrl.name} quita {xv} contador(es) de {_xsrc.name} (coste)")
         self._mark_ability_used(perm, index, ab)
+        if _xrs:
+            perm.counters[_xrs] = perm.counters.get(_xrs, 0) - xv
         if ab.get("tap") and not perm.tapped:
             self._push_self_trigger(perm, "becomes_tapped", "se gira")
         if ab.get("exert_self"):
@@ -6234,12 +6290,14 @@ class Game:
         ok = False
         try:
             card.cost = cost
+            card._cast_zone = "exile"
             ok = self.cast(p, card, targets=targets, chosen_modes=chosen_modes)
         except ReactionPause:
             ok = True
             raise
         finally:
             card.cost = orig
+            card._cast_zone = None
             if ok is False and card not in p.exile_play:
                 if _src is not None:
                     _src.graveyard.append(card)         # Coram: no se lanzó, vuelve al cementerio
@@ -6317,10 +6375,12 @@ class Game:
         orig = card.cost
         try:
             card.cost = None                 # se lanza sin pagar su coste
+            card._cast_zone = "exile"
             self.log(f"{p.name} lanza {card.name} desde suspensión (gratis)")
             self.cast(p, card)
         finally:
             card.cost = orig
+            card._cast_zone = None
         # prisa: si entró como criatura, puede atacar ya
         for pm in p.battlefield:
             if pm.card is card:
@@ -6343,9 +6403,19 @@ class Game:
             if getattr(perm.card, "vanishing", 0):
                 if perm.counters.get("time", 0) > 0:
                     perm.counters["time"] -= 1
+                    _tr = (perm.card.triggers or {}).get("time_removed")
                     if perm.counters["time"] <= 0:
-                        self.log(f"Vanishing: {perm.name} se sacrifica")
-                        self.to_graveyard(perm, "vanishing")
+                        if _tr is not None:
+                            # el sacrificio también es un disparo: queda DEBAJO del "time_removed"
+                            self.stack.append(StackObject(
+                                p, (lambda g, _p=perm: g.to_graveyard(_p, "vanishing")
+                                    if _p in _p.controller.battlefield else None),
+                                source=perm, label=f"vanishing:{perm.name}", kind="trigger", perm=perm))
+                        else:
+                            self.log(f"Vanishing: {perm.name} se sacrifica")
+                            self.to_graveyard(perm, "vanishing")
+                    if _tr is not None:
+                        self._push_self_trigger(perm, "time_removed", "pierde contadores de tiempo", k=1)
                 continue
             # Cumulative upkeep: +1 contador de edad; pagar coste × edad o sacrificar.
             cu = getattr(perm.card, "cumulative_upkeep", None)
@@ -7700,7 +7770,11 @@ class Game:
                     continue
             perm.attacking = defender
             if not perm.has("vigilance"):
-                perm.tapped = True
+                self._declaring_attack = True
+                try:
+                    perm.tapped = True
+                finally:
+                    self._declaring_attack = False
                 self._push_self_trigger(perm, "becomes_tapped", "se gira")
             declared.append(perm)
             if getattr(perm.card, "provoke", False):
@@ -8114,6 +8188,9 @@ class Game:
         if getattr(attacker.card, "unblock_alone", False) and sum(
                 1 for x in attacker.controller.battlefield if x.attacking is not None) == 1:
             return False             # "can't be blocked as long as it's attacking alone"
+        _ue = getattr(attacker, "_unblock_except", None)    # Rikku: "can't be blocked by creatures your opponents control"
+        if _ue is not None and _ue[0] == self.turn and blocker.controller is not _ue[1]:
+            return False
         ub = getattr(attacker.card, "unblock_power_le", None)
         if ub is not None and blocker.power <= ub:
             return False             # "can't be blocked by creatures with power N or less"
@@ -8586,7 +8663,7 @@ class Game:
         # TODOS los permanentes a la vez (antes el daño solo del jugador activo: un
         # bloqueador rival seguía dañado en el turno siguiente, y uno potenciado
         # moría en la limpieza al perder el +X/+X con el daño todavía encima).
-        self._expire_temp("eot")
+        self._expire_temp("eot", p)
         p._turn_done_after = self.turn
         p.__dict__.pop("_must_attack_pw", None)
         for pl in self.players:

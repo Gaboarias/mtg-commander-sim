@@ -399,3 +399,223 @@ def test_lathiel_distributes_gained_life():
 def test_legolas_evasion_flag():
     lg = real("Legolas Greenleaf")
     assert lg.unblock_power_le == 2
+
+
+def test_mairsil_cages_and_grants_ability():
+    g, me, ops = new_game()
+    caged = build("Pinger", "{1}{R}", "Creature — Goblin", "{T}: Pinger deals 1 damage to any target.", 1, 1)
+    me.graveyard.append(caged)
+    mai = put(g, real("Mairsil, the Pretender"), me)
+    assert caged in me.exile
+    assert any(ab.get("_granted_from") is caged for ab in mai.card.activated_abilities)
+
+
+def test_marath_x_ability_removes_counters():
+    g, me, ops = new_game()
+    mr = put(g, real("Marath, Will of the Wild"), me)
+    mr.counters["+1/+1"] = 3
+    give_lands(g, me, 2)
+    idx = next(i for i, ab in enumerate(mr.card.activated_abilities) if ab.get("x_rm_self"))
+    assert g.activate_ability(mr, idx, x=2)
+    run(g)
+    assert mr.counters["+1/+1"] == 1 and tokens(me, "Elemental")
+
+
+def test_marchesa_returns_at_end_step():
+    g, me, ops = new_game()
+    put(g, real("Marchesa, the Black Rose"), me)
+    c = put(g, creature("C", "B", 2, 2), me)
+    g.add_counters(c, "+1/+1", 1)
+    g.destroy(c, "destruida")
+    run(g)
+    for f in list(g.delayed_end):
+        f(g)
+    run(g)
+    assert any(p.name == "C" for p in me.battlefield)
+
+
+def test_mari_exiles_with_hit_counter():
+    g, me, ops = new_game()
+    put(g, real("Mari, the Killing Quill"), me)
+    o = put(g, creature("O", "B", 2, 2), ops[0])
+    g.destroy(o, "destruida")
+    run(g)
+    ex = [c for c in ops[0].exile if c.name == "O"]
+    assert ex and ex[0].exile_counters.get("hit") == 1
+
+
+def test_me_the_immortal_keeps_counters_and_gy_cast():
+    g, me, ops = new_game()
+    mi = real("Me, the Immortal")
+    assert mi.gy_play.get("discard_n") == 2
+    pm = put(g, mi, me)
+    g.add_counters(pm, "+1/+1", 2)
+    g.destroy(pm, "destruida")
+    run(g)
+    assert mi in me.graveyard
+    me.graveyard.remove(mi)
+    pm2 = put(g, mi, me)
+    assert pm2.counters.get("+1/+1") == 2
+
+
+def test_mizzix_experience():
+    g, me, ops = new_game()
+    put(g, real("Mizzix of the Izmagnus"), me)
+    g.emit("cast", player=me, card=build("Opt", "{U}", "Instant", "Scry 1."))
+    run(g)
+    assert me.experience == 1
+
+
+def test_mystic_snake_counters_spell():
+    g, me, ops = new_game()
+    obj = StackObject(ops[0], lambda gg: None, source=build("Big", "{5}", "Sorcery", "Draw two cards."),
+                      label="spell:Big")
+    g.stack.append(obj)
+    g.move_to_battlefield(real("Mystic Snake"), me)
+    assert obj not in g.stack
+
+
+def test_nightkin_unblockable_vs_rad_player():
+    g, me, ops = new_game()
+    nk = put(g, real("Nightkin Ambusher"), me)
+    assert ops[0].rad == 4 or me.rad == 4
+    ops[0].rad = 1
+    nk.attacking = ops[0]
+    assert nk.has("unblockable")
+
+
+def test_norns_decree():
+    g, me, ops = new_game()
+    put(g, real("Norn's Decree"), me)
+    a = put(g, creature("A", "R", 2, 2), ops[0])
+    b = put(g, creature("B", "R", 2, 2), ops[0])
+    attack(g, ops[0], [a, b], me)
+    g._combat_damage([a, b], first_strike=False)
+    run(g)
+    assert ops[0].poison == 1
+    me.poison = 1
+    h0 = len(ops[0].hand)
+    a.tapped = b.tapped = False
+    a.attacking = b.attacking = None
+    g.turn += 1
+    attack(g, ops[0], [a], me)
+    assert len(ops[0].hand) == h0 + 1
+
+
+def test_nuka_nuke_launcher_rad_on_cast():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "R", 2, 2), me)
+    nk = put(g, real("Nuka-Nuke Launcher"), me)
+    nk.enchanting = c
+    attack(g, me, [c], ops[0])
+    g.emit("any_cast", caster=ops[0], card=build("X", "{1}", "Sorcery", ""))
+    run(g)
+    assert ops[0].rad == 2
+
+
+def test_oath_of_gideon_and_omo():
+    g, me, ops = new_game()
+    put(g, real("Oath of Gideon"), me)
+    pw = put(g, build("Walker", "{3}", "Legendary Planeswalker — Test", "+1: You gain 1 life.", loyalty="3"), me)
+    assert pw.counters.get("loyalty") == 4
+    c = put(g, creature("C", "G", 2, 2), me)
+    c.counters["everything"] = 1
+    assert not c.has_subtype("elf")
+    put(g, real("Omo, Queen of Vesuva"), me)
+    assert c.has_subtype("elf")
+
+
+def test_pako_and_haldan_fetch_play():
+    g, me, ops = new_game()
+    put(g, real("Haldan, Avid Arcanist"), me)
+    pk = put(g, real("Pako, Arcane Retriever"), me)
+    ops[0].library.append(build("Opt", "{U}", "Instant", "Scry 1. Draw a card."))
+    attack(g, me, [pk], ops[0])
+    opt = next(c for c in ops[0].exile if c.name == "Opt")
+    assert opt in me.exile_play and pk.counters.get("+1/+1", 0) >= 1
+
+
+def test_prize_pig_untaps():
+    g, me, ops = new_game()
+    pp = put(g, real("Prize Pig"), me)
+    pp.tapped = True
+    g.gain_life(me, 3)
+    run(g)
+    assert not pp.tapped and pp.counters.get("ribbon", 0) == 0
+
+
+def test_prowling_geistcatcher_exile_and_return():
+    g, me, ops = new_game()
+    pg = put(g, real("Prowling Geistcatcher"), me)
+    c = put(g, creature("C", "B", 2, 2), me)
+    g.to_graveyard(c, "sacrificio")
+    run(g)
+    assert any(x.name == "C" for x in me.exile)
+    g.to_graveyard(pg, "destruida")
+    run(g)
+    assert any(p.name == "C" for p in me.battlefield)
+
+
+def test_raphael_doubles_damage_of_countered_creatures():
+    g, me, ops = new_game()
+    put(g, real("Raphael, the Muscle"), me)
+    c = put(g, creature("C", "R", 2, 2), me)
+    g.add_counters(c, "+1/+1", 1)
+    l0 = ops[0].life
+    g.deal_damage(c, ops[0], 3)
+    assert ops[0].life == l0 - 6
+
+
+def test_ravenous_slime_eats():
+    g, me, ops = new_game()
+    rs = put(g, real("Ravenous Slime"), me)
+    o = put(g, creature("O", "B", 3, 3), ops[0])
+    g.destroy(o, "destruida")
+    run(g)
+    assert rs.counters.get("+1/+1") == 3 and any(c.name == "O" for c in ops[0].exile)
+
+
+def test_rayami_blood_counters_grant_keywords():
+    g, me, ops = new_game()
+    ry = put(g, real("Rayami, First of the Fallen"), me)
+    o = put(g, build("Bird", "{1}{W}", "Creature — Bird", "Flying", 1, 1, keywords=("Flying",)), ops[0])
+    g.destroy(o, "destruida")
+    run(g)
+    assert ry.has("flying")
+
+
+def test_regenerations_restored_extra_turn():
+    g, me, ops = new_game()
+    rr = put(g, real("Regenerations Restored"), me)
+    rr.counters["time"] = 1
+    g._tick_upkeep_counters(me)
+    run(g)
+    assert rr not in me.battlefield and me in g.extra_turns
+
+
+def test_rhoda_on_opponent_tap():
+    g, me, ops = new_game()
+    rh = put(g, real("Rhoda, Geist Avenger"), me)
+    o = put(g, creature("O", "B", 2, 2), ops[0])
+    o.tapped = True
+    run(g)
+    assert rh.counters.get("+1/+1") == 1
+
+
+def test_river_song_bottom_draw():
+    g, me, ops = new_game()
+    put(g, real("River Song"), me)
+    bottom = build("Bottom", "{1}", "Sorcery", "")
+    me.library.insert(0, bottom)
+    me.draw(1, g)
+    assert bottom in me.hand
+
+
+def test_rory_williams_suspends_itself():
+    g, me, ops = new_game()
+    give_lands(g, me, 2, colors=(W, U))
+    rw = real("Rory Williams")
+    me.hand.append(rw)
+    g.cast(me, rw)
+    run(g)
+    assert any(e["card"] is rw and e["n"] == 3 for e in g.suspended) and tokens(me, "Clue")

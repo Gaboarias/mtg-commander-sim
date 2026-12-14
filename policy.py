@@ -588,6 +588,8 @@ class Policy:
                         continue
                     base = ab.get("cost").cmc if ab.get("cost") else 0
                     xv = min(10, max(0, me.available_mana() - base))
+                    if ab.get("x_rm_self"):
+                        xv = min(xv, perm.counters.get(ab["x_rm_self"], 0))   # X limitado por los contadores
                     if xv < 1:
                         continue        # sin maná para X no aporta nada
                 # marcar ANTES de activar: si la activación pausa (ReactionPause),
@@ -1009,7 +1011,8 @@ class Policy:
         # habilidades: lanzados contra un hechizo, la carta se perdía de la pila)
         counter = next((c for c in me.hand
                         if "counter" in c.tags and me.can_pay(c.cost)
-                        and getattr(c, "target_spec", None) == "stack_spell"
+                        and (getattr(c, "target_spec", None) == "stack_spell"
+                             or (getattr(c, "etb_counter_spell", False) and "flash" in (c.keywords or ())))
                         and (getattr(c, "counter_filter", None) is None
                              or c.counter_filter(card))), None)
         if counter is not None and game._uncounterable(top, card):
