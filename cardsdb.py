@@ -5445,8 +5445,8 @@ def _wire_aura(card, oracle):
         bad = True
     card.aura_tap_etb = bool(re.search(
         r"when this aura enters, tap enchanted (?:creature|permanent)", t))
-    card.aura_control = bool(re.search(
-        r"you control enchanted (?:creature|permanent|artifact|land|planeswalker)", t))
+    card.aura_control = bool(re.search(          # por línea: "Enchant creature you control\nEnchanted …" no es control
+        r"(?m)(?:^|\. )you control enchanted (?:creature|permanent|artifact|land|planeswalker)", (oracle or "").lower()))
     if any(getattr(card, f, False) for f in ("aura_no_attack", "aura_no_block",
                                              "aura_no_activate", "aura_no_untap",
                                              "aura_control")):

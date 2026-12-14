@@ -571,6 +571,10 @@ class Policy:
                         continue
                     game._xctr_src = _best[0]
                     xv = _best[1]
+                if ab.get("x_energy"):          # "Pay X {E}": X = toda la energía
+                    xv = getattr(me, "energy", 0)
+                    if xv < 1:
+                        continue
                 if ab.get("x_cost"):
                     if ab.get("x_self_harm"):
                         continue

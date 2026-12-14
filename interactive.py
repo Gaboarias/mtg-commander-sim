@@ -1913,10 +1913,12 @@ class InteractiveGame:
             }
             return self.state()
         # habilidad con {X}: el humano elige X (0..máximo pagable) antes de activar.
-        if ab.get("x_cost") and x is None:
+        if (ab.get("x_cost") or ab.get("x_energy")) and x is None:
             p = self.human()
             base = ab.get("cost").cmc if ab.get("cost") else 0
             maxx = min(20, max(0, p.available_mana() - base))
+            if ab.get("x_energy"):          # "Pay X {E}": X hasta la energía que tenés
+                maxx = min(20, getattr(p, "energy", 0))
             _hp = getattr(self.g, "_human_pref", None)
 
             def _apply(idx, _pm=pm, _i=index, _tg=tgt, _h=_hp):
