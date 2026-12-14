@@ -200,7 +200,7 @@ class Policy:
             # Dash / Blitz: si no puedo pagar el cuerpo completo pero sí un
             # coste alternativo, entro con prisa para presionar.
             for _mode, _at in (("dash", "dash_cost"), ("blitz", "blitz_cost")):
-                _co = getattr(card, _at, None)
+                _co = game.alt_haste_cost(me, card, _mode)
                 if (not nov and _co and me.can_pay(_co)
                         and not (card.cost and me.can_pay(card.cost))):
                     game.cast_alt_haste(me, card, _mode)
@@ -359,7 +359,7 @@ class Policy:
         if wc is not None and me.can_pay(wc) and card.on_etb is not None:
             return bool(game.cast_warp(me, card, targets=self.choose_targets(game, me, card)
                                        if card.target_spec else None))
-        pc = getattr(card, "plot_cost", None)
+        pc = game.special_cost(me, card, "plot", getattr(card, "plot_cost", None))
         if pc is not None and me.can_pay(pc):
             return bool(game.plot_card(me, card))
         return False
@@ -475,7 +475,7 @@ class Policy:
         for c in list(me.graveyard):
             if used >= 3:
                 break
-            for j, ab in enumerate(getattr(c, "gy_abilities", ()) or ()):
+            for j, ab in enumerate(game.gy_abilities_of(me, c)):
                 if me.can_pay(ab.get("cost")) and game.activate_gy_ability(me, c, j):
                     used += 1
                     break
@@ -794,7 +794,7 @@ class Policy:
             if getattr(c, "foretell", None) is None:
                 continue
             # solo si NO podemos lanzarla normal pero sí pagar el foretell {2}
-            if not me.can_pay(c.cost) and me.can_pay(Cost(2, ())):
+            if not me.can_pay(c.cost) and me.can_pay(game.special_cost(me, c, "foretell", Cost(2, ()))):
                 game.foretell_card(me, c)
                 return
 

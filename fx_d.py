@@ -2369,3 +2369,1357 @@ def _treasure_nabber(card, data, text, m):
                 _until_end_of_next_turn(g, me, lambda gg, _x=x, _w=who: _reclaim(gg, _x, _w))
         _push(game, me, take, perm, perm.name)
     _chain(card, "tapped_for_mana", cb)
+
+
+# --------------------------------------------------------------------------- #
+# COSTES: reducciones e impuestos
+# --------------------------------------------------------------------------- #
+
+def _mv(c):
+    return c.cost.cmc if getattr(c, "cost", None) else 0
+
+
+def _pips_of(c):
+    return {x for pp in (getattr(getattr(c, "cost", None), "pips", None) or ()) for x in str(pp).upper()
+            if x in "WUBRG"}
+
+
+def _subs(c):
+    return {s.lower() for s in getattr(c, "subtypes", ())}
+
+
+def _disc(card, amt, filt, wp=False):
+    """spell_discount (monto fijo o callable(game, jugador, hechizo, fuente)) con filtro."""
+    f = (lambda c, pl, g, _f=filt: _f(c, pl, g)) if wp else (lambda c, _f=filt: _f(c))
+    if wp:
+        f._wp = True
+    old = getattr(card, "spell_discount", None)
+    if old:
+        oa, of = old
+
+        def both_amt(g, pl, c, pm, _oa=oa, _of=of, _na=amt, _nf=f):
+            tot = 0
+            okf = (_of(c, pl, g) if getattr(_of, "_wp", False) else _of(c, pm) if getattr(_of, "_pm", False)
+                   else _of(c)) if callable(_of) else False
+            if okf:
+                tot += _oa(g, pl, c, pm) if callable(_oa) else _oa
+            if (_nf(c, pl, g) if wp else _nf(c)):
+                tot += _na(g, pl, c, pm) if callable(_na) else _na
+            return tot
+        card.spell_discount = (both_amt, (lambda c, pl, g: True))
+        card.spell_discount[1]._wp = True
+        return
+    card.spell_discount = (amt, f)
+
+
+def _self_red(card, fn):
+    """'This spell costs {N} less to cast for each …' (fn(game, jugador) -> N)."""
+    _chain_attr(card, "cost_reduction_fn", fn, _sum2)
+
+
+@line("dualcast — the second spell you cast each turn costs {2} less to cast.")
+def _alisaie(card, data, text, m):
+    _disc(card, 2, lambda c, pl, g: getattr(pl, "spells_cast_turn", 0) == 1, wp=True)
+
+
+@line("each spell you cast that's a demon, horror, or nightmare costs {1} less to cast.")
+def _cellarspawn_disc(card, data, text, m):
+    _disc(card, 1, lambda c: bool(_subs(c) & {"demon", "horror", "nightmare"}))
+
+
+@line("whenever you cast a spell, if the amount of mana spent to cast it was less than its mana value, target "
+      "opponent loses life equal to the difference.")
+def _cellarspawn_drain(card, data, text, m):
+    def cb(game, perm, **kw):
+        c = kw.get("card")
+        if c is None:
+            return
+        printed = c.__dict__.get("_mc_printed", c.cost)
+        mv = printed.cmc if printed is not None else 0
+        spent = getattr(c, "_mana_spent", mv)
+        d = mv - spent
+        if d <= 0:
+            return
+        me = perm.controller
+        opps = [o for o in game.opponents(me) if not o.lost and not o.has_hexproof()]
+        if not opps:
+            return
+
+        def hit(o):
+            o.life -= d
+            game.log(f"{perm.name}: {o.name} pierde {d} de vida")
+        _choose_opt(game, me, [(o.name, o) for o in opps], f"{perm.name}: ¿qué rival pierde {d}?", hit,
+                    bot_idx=opps.index(min(opps, key=lambda o: o.life)))
+    _chain(card, "cast", cb)
+
+
+@line("instant and sorcery spells cost {2} less to cast.")
+def _arcane_melee(card, data, text, m):
+    card.spell_tax = ((lambda g, src, pl, c: -2 if {"instant", "sorcery"} & c.types else 0), "any", "all")
+
+
+@line("each enchantment card in your hand has miracle. its miracle cost is equal to its mana cost reduced by {4}.")
+def _aminatou(card, data, text, m):
+    def grant(game, src, p, c):
+        if "enchantment" not in c.types or c.cost is None:
+            return None
+        return Cost(generic=max(0, c.cost.generic - 4), pips=c.cost.pips)
+    card.miracle_grant = grant
+
+
+@line("goblin spells and rogue spells you cast cost {1} less to cast.")
+def _frogtosser(card, data, text, m):
+    _disc(card, 1, lambda c: bool(_subs(c) & {"goblin", "rogue"}))
+
+
+@line("merfolk spells and wizard spells you cast cost {1} less to cast.")
+def _stonybrook(card, data, text, m):
+    _disc(card, 1, lambda c: bool(_subs(c) & {"merfolk", "wizard"}))
+
+
+@line("blue spells and red spells you cast cost {1} less to cast.")
+def _nightscape(card, data, text, m):
+    _disc(card, 1, lambda c: bool(_pips_of(c) & {"U", "R"}))
+
+
+@line("as this artifact enters, choose two colors.")
+def _seal_choose(card, data, text, m):
+    def etb(game, ctrl, perm):
+        tally = {}
+        for c in list(ctrl.hand) + list(ctrl.library):
+            for x in _pips_of(c):
+                tally[x] = tally.get(x, 0) + 1
+        order = sorted("WUBRG", key=lambda x: -tally.get(x, 0))
+        chosen = []
+
+        def pick(col):
+            chosen.append(col)
+            if len(chosen) < 2:
+                _cd()._human_pick_color(game, ctrl, f"{perm.name}: elegí el segundo color", pick,
+                                        exclude=tuple(chosen), suggest=[x for x in order if x not in chosen][0])
+            else:
+                perm.chosen_colors = tuple(chosen)
+                game.log(f"{perm.name}: colores elegidos {chosen[0]} y {chosen[1]}")
+        _cd()._human_pick_color(game, ctrl, f"{perm.name}: elegí el primer color", pick, suggest=order[0])
+    _chain_etb(card, etb)
+
+
+@line("each spell you cast costs {1} less to cast for each of the chosen colors it is.")
+def _seal_disc(card, data, text, m):
+    def amt(g, pl, c, pm):
+        return len(_pips_of(c) & set(getattr(pm, "chosen_colors", ()) or ()))
+    _disc(card, amt, lambda c: True)
+
+
+@line("spells of the chosen type you cast cost {w}{u}{b}{r}{g} less to cast. this effect reduces only the amount "
+      "of colored mana you pay.")
+def _morophon(card, data, text, m):
+    def pd(game, src, pl, c):
+        ct = getattr(src, "chosen_type", None)
+        if not ct or (ct.lower() not in _subs(c) and not getattr(c, "changeling", False)):
+            return ()
+        return ("W", "U", "B", "R", "G")
+    card.spell_pip_discount = pd
+
+
+@line("creature spells you cast cost {x} less to cast, where x is the amount of life you gained this turn.")
+def _ezzaroot(card, data, text, m):
+    def amt(g, pl, c, pm):
+        ga = getattr(pl, "gained_amt", None)
+        return ga[1] if ga and ga[0] == g.turn else 0
+    _disc(card, amt, lambda c: c.is_creature())
+
+
+@line("spells you cast but don't own cost {1} less to cast.")
+def _gonti_disc(card, data, text, m):
+    _disc(card, 1, lambda c, pl, g: c.__dict__.get("_owner_pl") not in (None, pl), wp=True)
+
+
+@line("whenever one or more creatures you control deal combat damage to a player, look at the top card of that "
+      "player's library, then exile it face down. you may play that card for as long as it remains exiled, and "
+      "mana of any type can be spent to cast that spell.")
+def _gonti_steal(card, data, text, m):
+    def cb(game, perm, **kw):
+        me = perm.controller
+        if not _cdmg_group(perm, kw, lambda s: s.controller is me):
+            return
+        d = kw["defender"]
+        if not d.library:
+            return
+        c = d.library.pop()
+        c._owner_pl = d
+        c._ep_owner = d
+        c._ep_until = None
+        c._any_mana = True
+        me.exile_play.append(c)
+        game.log(f"{me.name} exilia boca abajo la carta de arriba de {d.name} ({perm.name})")
+    _chain(card, "cdmg_player", cb)
+
+
+@line("the first face-down creature spell you cast each turn costs {3} less to cast.")
+def _kadena(card, data, text, m):
+    _disc(card, 3, lambda c, pl, g: "face_down" in getattr(c, "tags", ()) and
+          (pl.__dict__.get("_fd_cast") or (None, 0))[0] != g.turn, wp=True)
+
+    def cb(game, perm, **kw):
+        c = kw.get("card")
+        if c is not None and "face_down" in getattr(c, "tags", ()):
+            perm.controller._fd_cast = (game.turn, 1)
+    _chain(card, "cast", cb)
+
+
+@line("face-down creature spells you cast cost {1} less to cast.")
+def _obscuring_aether(card, data, text, m):
+    _disc(card, 1, lambda c: "face_down" in getattr(c, "tags", ()))
+
+
+def _tmod(card, fn):
+    _chain_attr(card, "cost_mod_target", fn, _sum2)
+
+
+def _amod(card, fn):
+    _chain_attr(card, "ability_cost_mod", fn, _sum2)
+
+
+@line("spells you cast that target a creature cost {2} less to cast.")
+def _killian_ink(card, data, text, m):
+    _tmod(card, lambda g, src, pl, c, tg: -2 if pl is src.controller and any(
+        isinstance(t, Permanent) and t.is_creature() for t in tg) else 0)
+
+
+@line("spells you cast that target this creature cost {2} less to cast.")
+def _elderwood(card, data, text, m):
+    _tmod(card, lambda g, src, pl, c, tg: -2 if pl is src.controller and src in tg else 0)
+
+
+@line("spells your opponents cast that target ~ cost {2} more to cast.")
+def _syr_elenora(card, data, text, m):
+    _tmod(card, lambda g, src, pl, c, tg: 2 if pl in g.opponents(src.controller) and src in tg else 0)
+
+
+@line("spells your opponents cast that target a merfolk you control cost {2} more to cast.")
+def _kopala_spells(card, data, text, m):
+    _tmod(card, lambda g, src, pl, c, tg: 2 if pl in g.opponents(src.controller) and any(
+        isinstance(t, Permanent) and t.controller is src.controller and t.has_subtype("Merfolk") for t in tg) else 0)
+
+
+@line("abilities your opponents activate that target a merfolk you control cost {2} more to activate.")
+def _kopala_abils(card, data, text, m):
+    _amod(card, lambda g, src, who, pm, ab, tg: 2 if who in g.opponents(src.controller) and any(
+        isinstance(t, Permanent) and t.controller is src.controller and t.has_subtype("Merfolk") for t in tg) else 0)
+
+
+def _is_equip(ab):
+    return str(ab.get("label", "")).startswith("Equipar") or bool(ab.get("equip"))
+
+
+@line("equip abilities you activate that target this creature cost {2} less to activate.")
+def _helitrooper(card, data, text, m):
+    _amod(card, lambda g, src, who, pm, ab, tg: -2 if who is src.controller and _is_equip(ab)
+          and src in tg else 0)
+
+
+@line("equip abilities you activate that target enchanted creature cost {3} less to activate.")
+def _strong_back_equip(card, data, text, m):
+    _amod(card, lambda g, src, who, pm, ab, tg: -3 if who is src.controller and _is_equip(ab)
+          and getattr(src, "enchanting", None) is not None and getattr(src, "enchanting", None) in tg else 0)
+
+
+@line("aura spells you cast that target enchanted creature cost {3} less to cast.")
+def _strong_back_aura(card, data, text, m):
+    # el motor anexa las auras al resolver: el descuento fija ese objetivo (el huésped de Strong Back)
+    def ok(c, pl, g):
+        if "aura" not in _subs(c) or c is card:
+            return False
+        return any(getattr(x.card, "spell_discount", None) is not None and getattr(x, "enchanting", None)
+                   is not None and x.card is not c and _sb_host(x) for x in pl.battlefield)
+
+    def amt(g, pl, c, pm):
+        h = _sb_host(pm)
+        if h is None:
+            return 0
+        c._aura_host_pref = h
+        return 3
+    _disc(card, amt, ok, wp=True)
+
+
+def _sb_host(pm):
+    h = getattr(pm, "enchanting", None)
+    return h if isinstance(h, Permanent) and _on_bf(h) and h.controller is pm.controller else None
+
+
+@line("during your turn, spells your opponents cast cost {1} more to cast and abilities your opponents activate "
+      "cost {1} more to activate unless they're mana abilities.")
+def _tithe_taker(card, data, text, m):
+    card.spell_tax = ((lambda g, src, pl, c: 1 if g.ap() is src.controller else 0), "any", "opponents")
+    _amod(card, lambda g, src, who, pm, ab, tg: 1 if g.ap() is src.controller and who in g.opponents(
+        src.controller) and not ab.get("mana_ab") else 0)
+
+
+@line("activated abilities of foods you control cost {1} less to activate.")
+def _sam(card, data, text, m):
+    _amod(card, lambda g, src, who, pm, ab, tg: -1 if pm.controller is src.controller and pm.has_subtype("Food")
+          else 0)
+
+
+def _first_each_turn(card, cond, amount, key, my_turn=False):
+    """'The first activated ability … each turn costs {N} less' (Tezzeret, Hojo)."""
+    def mod(g, src, who, pm, ab, tg):
+        if who is not src.controller or src.__dict__.get(key) == g.turn or (my_turn and g.ap() is not who):
+            return 0
+        return -amount if cond(g, src, who, pm, ab, tg) else 0
+
+    def paid(g, src, who, pm, ab):
+        src.__dict__[key] = g.turn
+    _amod(card, mod)
+    _chain_attr(card, "ability_cost_paid", paid, lambda a, b: (lambda *x: (a(*x), b(*x))))
+
+
+@line("the first activated ability of an artifact you activate each turn costs {2} less to activate.")
+def _tezzeret(card, data, text, m):
+    _first_each_turn(card, lambda g, src, who, pm, ab, tg: "artifact" in pm.card.types, 2, "_tz_used")
+
+
+@line("the first activated ability you activate during your turn that targets a creature you control costs {2} "
+      "less to activate.")
+def _hojo(card, data, text, m):
+    _first_each_turn(card, lambda g, src, who, pm, ab, tg: any(
+        isinstance(t, Permanent) and t.is_creature() and t.controller is who for t in tg), 2, "_hojo_used",
+        my_turn=True)
+
+
+@line("boast abilities you activate cost {1} less to activate for each dragon you control.")
+def _dragonkin(card, data, text, m):
+    _amod(card, lambda g, src, who, pm, ab, tg: -sum(1 for x in who.battlefield if x.is_creature()
+                                                      and x.has_subtype("Dragon"))
+          if who is src.controller and ab.get("boast") else 0)
+
+
+def _smod(card, fn):
+    def comb(a, b):
+        return lambda g, s, p, c, k, cost: b(g, s, p, c, k, a(g, s, p, c, k, cost) or cost)
+    _chain_attr(card, "special_cost_mod", fn, comb)
+
+
+def _less(cost, n):
+    return Cost(generic=max(0, cost.generic - n), pips=cost.pips)
+
+
+@line("cycling abilities you activate cost {2} less to activate.")
+def _fluctuator(card, data, text, m):
+    _smod(card, lambda g, s, p, c, k, cost: _less(cost, 2) if k == "cycling" else cost)
+
+
+@line("you may pay {0} rather than pay the cycling cost of the first card you cycle each turn.")
+def _gavi(card, data, text, m):
+    def mod(g, s, p, c, k, cost):
+        cy = getattr(p, "_cycles", None)
+        if k == "cycling" and not (cy and cy[0] == g.turn and cy[1] > 0):
+            return Cost(0, ())
+        return cost
+    _smod(card, mod)
+
+
+@line("plotting cards from your hand costs {2} less.")
+def _doc_aurlock(card, data, text, m):
+    _smod(card, lambda g, s, p, c, k, cost: _less(cost, 2) if k == "plot" else cost)
+
+
+@line("the first card you foretell each turn costs {0} to foretell.")
+def _ranar(card, data, text, m):
+    _smod(card, lambda g, s, p, c, k, cost: Cost(0, ()) if k == "foretell"
+          and s.__dict__.get("_ranar_turn") != g.turn else cost)
+
+    def paid(g, s, p, c, k):
+        if k == "foretell":
+            s._ranar_turn = g.turn
+    card.special_cost_paid = paid
+
+
+def _cmdr_casts(p):
+    return sum(getattr(p, "cmdr_taxes", [0])) // 2
+
+
+@line("each creature spell you cast with mana value 4 or greater has blitz. the blitz cost is equal to its mana cost.")
+def _henzie_grant(card, data, text, m):
+    card.blitz_grant = lambda g, s, p, c: c.cost if c.is_creature() and _mv(c) >= 4 else None
+
+
+@line("blitz costs you pay cost {1} less for each time you've cast your commander from the command zone this game.")
+def _henzie_red(card, data, text, m):
+    _smod(card, lambda g, s, p, c, k, cost: _less(cost, _cmdr_casts(p)) if k == "blitz" else cost)
+
+
+@line("your commander costs {1} less to cast for each time it's been cast from the command zone this game.")
+def _myth_unbound(card, data, text, m):
+    _disc(card, lambda g, pl, c, pm: pl.tax_for(c) // 2 if pl.is_commander(c) else 0,
+          lambda c, pl, g: pl.is_commander(c), wp=True)
+
+
+def _first_x_spell(pl, g):
+    xs = getattr(pl, "_x_spells", None)
+    return not (xs and xs[0] == g.turn and xs[1] > 0)
+
+
+@line("the first spell you cast with {x} in its mana cost each turn costs {1} less to cast for each +1/+1 counter "
+      "on ~.")
+def _zimone_disc(card, data, text, m):
+    _disc(card, lambda g, pl, c, pm: pm.counters.get("+1/+1", 0),
+          lambda c, pl, g: getattr(c, "x_spell", False) and _first_x_spell(pl, g), wp=True)
+
+
+def _on_first_x(card, fn):
+    def cb(game, perm, **kw):
+        c = kw.get("card")
+        if c is not None and getattr(c, "x_spell", False) and getattr(c, "_x_nth", 0) == 1:
+            fn(game, perm, c)
+    _chain(card, "cast", cb)
+
+
+@line("whenever you cast your first spell with {x} in its mana cost each turn, put two +1/+1 counters on ~.")
+def _zimone_ctr(card, data, text, m):
+    _on_first_x(card, lambda g, perm, c: g.add_counters(perm, "+1/+1", 2) if _on_bf(perm) else None)
+
+
+@line("whenever you cast your first spell with {x} in its mana cost each turn, put x +1/+1 counters on ~.")
+def _nev(card, data, text, m):
+    _on_first_x(card, lambda g, perm, c: g.add_counters(perm, "+1/+1", int(getattr(c, "_cast_x", 0) or 0))
+                if _on_bf(perm) and getattr(c, "_cast_x", 0) else None)
+
+
+@line("whenever you cast your first spell with {x} in its mana cost each turn, you may copy it. you may choose new "
+      "targets for the copy.")
+def _owlin(card, data, text, m):
+    def do(g, perm, c):
+        obj = next((o for o in reversed(g.stack) if getattr(o, "source", None) is c
+                    and str(getattr(o, "label", "")).startswith("spell:")), None)
+        if obj is not None:
+            _may(g, perm.controller, f"{perm.name}: ¿copiar {c.name}?",
+                 lambda: g.copy_spell_on_stack(obj, controller=perm.controller))
+    _on_first_x(card, do)
+
+
+@line("whenever you cast a permanent spell with a mana cost that contains {x}, double the value of x.")
+def _unbound_flourishing(card, data, text, m):
+    def xm(g, src, pl, c, x):
+        if pl is not src.controller or not (c.types & {"creature", "artifact", "enchantment", "planeswalker",
+                                                         "land", "battle"}):
+            return x
+        g.log(f"{src.name}: X se duplica ({x} → {x * 2})")
+        return x * 2
+    card.x_mod = xm
+
+
+@line("this spell costs {1} less to cast for each {e} you've paid or lost this turn.")
+def _blaster_hulk_red(card, data, text, m):
+    _self_red(card, lambda g, p: (p.__dict__.get("_energy_lost") or (None, 0))[1]
+              if (p.__dict__.get("_energy_lost") or (None,))[0] == g.turn else 0)
+
+
+@line("this spell costs {x} less to cast, where x is the greatest number of artifacts an opponent controls.")
+def _cavern_hoard(card, data, text, m):
+    _self_red(card, lambda g, p: max((sum(1 for x in o.battlefield if "artifact" in x.card.types)
+                                      for o in g.opponents(p) if not o.lost), default=0))
+
+
+@line("this spell costs {2} less to cast for each different mana value among instant and sorcery cards in your "
+      "graveyard.")
+def _eris(card, data, text, m):
+    _self_red(card, lambda g, p: 2 * len({_mv(c) for c in p.graveyard if {"instant", "sorcery"} & c.types}))
+
+
+@line("this spell costs {1} less to cast for each 1 life you gained this turn.")
+def _licia(card, data, text, m):
+    _self_red(card, lambda g, p: (getattr(p, "gained_amt", None) or (None, 0))[1]
+              if (getattr(p, "gained_amt", None) or (None,))[0] == g.turn else 0)
+
+
+@line("this spell costs {1} less to cast for each counter among players and permanents.")
+def _megasloth(card, data, text, m):
+    def n(g, p):
+        tot = sum(v for pl in g.players for x in pl.battlefield for v in x.counters.values() if v > 0)
+        for pl in g.players:
+            if not pl.lost:
+                tot += max(0, pl.poison) + max(0, getattr(pl, "energy", 0)) + max(0, getattr(pl, "rad", 0)) + \
+                    max(0, getattr(pl, "experience", 0) or 0)
+        return tot
+    _self_red(card, n)
+
+
+@line("this spell costs {x} less to cast, where x is the total mana value of noncreature enchantments you control.")
+def _nyxborn(card, data, text, m):
+    _self_red(card, lambda g, p: sum(_mv(x.card) for x in p.battlefield
+                                     if "enchantment" in x.card.types and not x.is_creature()))
+
+
+@line("this spell costs {1} less to cast for each different mana value among cards in your graveyard.")
+def _oskar_red(card, data, text, m):
+    _self_red(card, lambda g, p: len({_mv(c) for c in p.graveyard}))
+
+
+def _attacking_you(g, p):
+    return sum(1 for o in g.players for x in o.battlefield if x.attacking is not None and (
+        x.attacking is p or getattr(x.attacking, "controller", None) is p))
+
+
+@line("this spell costs {1} less to cast for each creature attacking you.")
+def _sentry_red(card, data, text, m):
+    _self_red(card, lambda g, p: _attacking_you(g, p))
+
+
+@line("when this creature enters, you get {e} for each creature attacking you.")
+def _sentry_energy(card, data, text, m):
+    def etb(game, ctrl, perm):
+        n = _attacking_you(game, ctrl)
+        ctrl.energy = getattr(ctrl, "energy", 0) + n
+        game.log(f"{ctrl.name} obtiene {n} de energía")
+    _chain_etb(card, etb)
+
+
+@line("this spell costs {1} less to cast for each modified creature you control.")
+def _skyscraper(card, data, text, m):
+    def modified(g, pm, p):
+        if any(v > 0 for v in pm.counters.values()):
+            return True
+        return any(getattr(x, "enchanting", None) is pm and (
+            "equipment" in _subs(x.card) or ("aura" in _subs(x.card) and x.controller is p))
+            for pl in g.players for x in pl.battlefield)
+    _self_red(card, lambda g, p: sum(1 for x in p.creatures() if modified(g, x, p)))
+
+
+@line("dynastic command node — as long as you control your commander, activated abilities of cards in your graveyard "
+      "cost {2} less to activate. this effect can't reduce the mana in that ability's activation cost to less than "
+      "one mana.")
+def _convergence(card, data, text, m):
+    def mod(g, src, p, c, ab, cost):
+        if p is not src.controller or not any(p.is_commander(getattr(x.card, "_real", None) or x.card)
+                                              for x in p.battlefield):
+            return cost
+        total = cost.generic + len(cost.pips)
+        if total <= 1:
+            return cost
+        return Cost(generic=max(0, cost.generic - min(2, total - 1)), pips=cost.pips)
+    card.gy_ability_cost_mod = mod
+
+
+@line("{4}{b}{b}: return this card from your graveyard to the battlefield with a +1/+1 counter on it. this ability "
+      "costs {4} less to activate if an opponent controls four or more nonbasic lands.")
+def _razorlash(card, data, text, m):
+    def eff(g, p, c):
+        if c in p.graveyard:
+            p.graveyard.remove(c)
+            pm = g.move_to_battlefield(c, p)
+            if pm is not None:
+                g.add_counters(pm, "+1/+1", 1)
+            g.log(f"{c.name} vuelve del cementerio con un contador +1/+1")
+
+    def cost_fn(g, p, c):
+        cheap = any(sum(1 for x in o.battlefield if x.card.is_land() and "basic" not in x.card.supertypes) >= 4
+                    for o in g.opponents(p))
+        return parse_cost("BB") if cheap else parse_cost("4BB")
+    card.gy_abilities = tuple(getattr(card, "gy_abilities", ()) or ()) + (
+        {"cost": parse_cost("4BB"), "cost_fn": cost_fn, "label": "Volver al campo con +1/+1", "effect": eff,
+         "exile_self": False},)
+
+
+# --------------------------------------------------------------------------- #
+# COSTES ADICIONALES / OPCIONALES
+# --------------------------------------------------------------------------- #
+
+def _opt(card, fn):
+    old = getattr(card, "opt_cost", None)
+    if old is None:
+        card.opt_cost = fn
+        return
+
+    def both(g, p, c, cost, _a=old, _b=fn):
+        ra = _a(g, p, c, cost)
+        if ra is None:
+            return None
+        cost2 = Cost(generic=max(0, cost.generic + ra[0]), pips=cost.pips)
+        rb = _b(g, p, c, cost2)
+        if rb is None:
+            return None
+        pfs = [f for f in (ra[1], rb[1]) if f is not None]
+        return ra[0] + rb[0], (lambda: [f() for f in pfs])
+    card.opt_cost = both
+
+
+def _reveal_colorless(key):
+    def oc(g, p, c, cost):
+        pool = [x for x in p.hand if x is not c and x.is_creature() and not _pips_of(x)
+                and not (set(getattr(x, "color_id", ()) or ()) & set("WUBRG") and x.cost is None)]
+        if not pool:
+            return None
+        best = max(pool, key=key)
+
+        def pay():
+            c._revealed = best
+            g.log(f"{p.name} revela {best.name}")
+        return 0, pay
+    return oc
+
+
+@line("as an additional cost to cast this spell, reveal a colorless creature card from your hand.")
+def _reveal_colorless_cost(card, data, text, m):
+    # Calamity compara valor de maná; Titan's Presence, fuerza: se revela el mejor para ese uso
+    by_power = "power" in (data.get("oracle_text") or "").lower()
+    _opt(card, _reveal_colorless((lambda x: x.power or 0) if by_power else _mv))
+
+
+@line("exile each creature and planeswalker with mana value less than the revealed card's mana value.")
+def _calamity(card, data, text, m):
+    def eff(game, ctrl, targets):
+        rv = getattr(card, "_revealed", None)
+        n = _mv(rv) if rv is not None else 0
+        for pl in game.players:
+            for x in list(pl.battlefield):
+                if (x.is_creature() or x.is_planeswalker()) and _mv(x.card) < n:
+                    game.exile_permanent(x, card.name)
+        game.sba()
+    card.on_cast_resolve = eff
+    card.target_spec = None
+
+
+@line("exile target creature if its power is less than or equal to the revealed card's power.")
+def _titans_presence(card, data, text, m):
+    def eff(game, ctrl, targets):
+        rv = getattr(card, "_revealed", None)
+        n = (rv.power or 0) if rv is not None else -1
+        for t in list(targets or []):
+            if isinstance(t, Permanent) and _on_bf(t) and t.is_creature() and t.power <= n:
+                game.exile_permanent(t, card.name)
+        game.sba()
+    card.on_cast_resolve = eff
+    card.target_spec = card.target_spec or "opp_creature"
+
+
+@line("as an additional cost to cast creature spells, you may pay any amount of mana. if you do, that creature "
+      "enters with that many additional +1/+1 counters on it.")
+def _chorus(card, data, text, m):
+    def soc(g, src, p, c, cost):
+        if p is not src.controller or not c.is_creature():
+            return 0, None
+        spare = p.available_mana() - cost.cmc
+        if spare <= 0:
+            return 0, None
+        # bot: vuelca el maná sobrante si no le queda otro hechizo jugable en la mano
+        others = [x for x in p.hand if x is not c and not x.is_land() and x.cost is not None
+                  and x.cost.cmc <= spare]
+        n = 0 if others else spare
+        if not n:
+            return 0, None
+
+        def pay(_n=n):
+            c._etb_extra_counters = {"+1/+1": _n}
+            g.log(f"{p.name} paga {{{_n}}} extra: {c.name} entrará con {_n} contador(es) +1/+1")
+        return n, pay
+    card.spell_opt_cost = soc
+
+
+def _sac_x_cost(kind_word):
+    def oc(g, p, c, cost):
+        mine = sorted([x for x in p.creatures() if not p.is_commander(getattr(x.card, "_real", None) or x.card)],
+                      key=lambda x: (not x.is_token, x.power + x.toughness))
+        if kind_word == "creatures":
+            theirs = sorted([x for o in g.opponents(p) for x in o.creatures() if g.can_target(p, x)],
+                            key=lambda x: -(x.power + x.toughness))
+        else:
+            theirs = sorted([x for o in g.opponents(p) for x in o.battlefield
+                             if not x.card.is_land() and g.can_target(p, x)], key=lambda x: -_mv(x.card))
+        # bot: canjea sus criaturas más chicas por amenazas rivales más grandes
+        val = (lambda x: (x.power + x.toughness) if x.is_creature() else _mv(x.card) * 2)
+        n = 0
+        while n < len(mine) and n < len(theirs) and val(theirs[n]) > (mine[n].power + mine[n].toughness):
+            n += 1
+        if n == 0:
+            return None
+        victims = mine[:n]
+
+        def pay():
+            c._sac_x = n
+            for v in victims:
+                if _on_bf(v):
+                    g.to_graveyard(v, "coste: sacrificio")
+            g.log(f"{p.name} sacrifica {n} criatura(s) (X = {n})")
+        return 0, pay
+    return oc
+
+
+@line("as an additional cost to cast this spell, sacrifice x creatures.")
+def _sacrifice_x(card, data, text, m):
+    low = (data.get("oracle_text") or "").lower()
+    kind = "nonland permanents" if "nonland permanents" in low else "creatures"
+    _opt(card, _sac_x_cost(kind))
+
+    def eff(game, ctrl, targets):
+        n = int(getattr(card, "_sac_x", 0) or 0)
+        if kind == "creatures":
+            pool = [x for o in game.opponents(ctrl) for x in o.creatures() if game.can_target(ctrl, x)]
+        else:
+            pool = [x for o in game.opponents(ctrl) for x in o.battlefield
+                    if not x.card.is_land() and game.can_target(ctrl, x)]
+        chosen = [t for t in (targets or []) if t in pool][:n]
+
+        def finish():
+            for t in chosen:
+                if _on_bf(t):
+                    game.destroy(t, card.name)
+            game.sba()
+
+        def pick_more():
+            rest = [x for x in pool if x not in chosen and _on_bf(x)]
+            if len(chosen) >= n or not rest:
+                finish()
+                return
+            _choose(game, ctrl, rest, f"{card.name}: objetivo {len(chosen) + 1} de {n}",
+                    lambda x: (chosen.append(x), pick_more()))
+        pick_more()
+    card.on_cast_resolve = eff
+    card.target_spec = None
+
+
+@line("as an additional cost to cast this spell, you may exile any number of creature cards from your graveyard. "
+      "this spell costs {2} less to cast for each card exiled this way.")
+def _gorex_cost(card, data, text, m):
+    def oc(g, p, c, cost):
+        pool = sorted([x for x in p.graveyard if x.is_creature() and x is not c], key=_mv)
+        n = min(len(pool), (cost.generic + 1) // 2)
+        if n <= 0:
+            return 0, None
+        chosen = pool[:n]
+
+        def pay():
+            ex = []
+            for x in chosen:
+                if x in p.graveyard:
+                    p.graveyard.remove(x)
+                    p.exile.append(x)
+                    ex.append((x, p))
+            c._gorex_exiled = ex
+            g.log(f"{p.name} exilia {len(ex)} criatura(s) del cementerio ({c.name})")
+        return -2 * n, pay
+    _opt(card, oc)
+
+    def etb(game, ctrl, perm):
+        perm._exiled_with = list(getattr(perm, "_exiled_with", None) or []) + list(
+            card.__dict__.pop("_gorex_exiled", None) or [])
+    _chain_etb(card, etb)
+
+
+@line("whenever ~ attacks or dies, choose a card at random exiled with ~ and put that card into its owner's hand.")
+def _gorex_return(card, data, text, m):
+    def go(game, perm, **kw):
+        ex = [(c, o) for c, o in (getattr(perm, "_exiled_with", None) or []) if c in o.exile]
+        if not ex:
+            return
+        c, o = game.rng.choice(ex)
+        o.exile.remove(c)
+        o.hand.append(c)
+        perm._exiled_with = [(x, y) for x, y in ex if x is not c]
+        game.log(f"{perm.name}: {c.name} vuelve a la mano de {o.name}")
+    _chain(card, "attacks", go)
+    _chain(card, "death", lambda game, perm, **kw: go(game, perm) if kw.get("subject") is perm
+           or kw.get("self_death") else None)
+
+
+@line("frenzied metabolism — as an additional cost to cast this spell, you may remove any number of +1/+1 counters "
+      "from among creatures you control. this spell costs {2} less to cast for each counter removed this way.")
+def _bio_titan(card, data, text, m):
+    def oc(g, p, c, cost):
+        have = sum(x.counters.get("+1/+1", 0) for x in p.creatures())
+        need = (cost.generic + 1) // 2
+        if have <= 0 or need <= 0:
+            return 0, None
+        # bot: solo lo necesario para poder lanzarla (o lo máximo útil)
+        n = 0
+        while n < min(have, need) and not p.can_pay(Cost(generic=max(0, cost.generic - 2 * n), pips=cost.pips)):
+            n += 1
+        if n == 0 or not p.can_pay(Cost(generic=max(0, cost.generic - 2 * n), pips=cost.pips)):
+            return 0, None
+
+        def pay(_n=n):
+            left = _n
+            for x in sorted(p.creatures(), key=lambda x: -x.counters.get("+1/+1", 0)):
+                k = min(left, x.counters.get("+1/+1", 0))
+                x.counters["+1/+1"] = x.counters.get("+1/+1", 0) - k
+                left -= k
+                if left <= 0:
+                    break
+            g.log(f"{p.name} quita {_n} contador(es) +1/+1 ({c.name})")
+        return -2 * n, pay
+    _opt(card, oc)
+
+
+@line("as an additional cost to cast this spell, discard a land card.")
+def _magmatic_insight(card, data, text, m):
+    def oc(g, p, c, cost):
+        lands = [x for x in p.hand if x is not c and x.is_land()]
+        if not lands:
+            return None
+
+        def pay():
+            x = lands[0]
+            if x in p.hand:
+                p.hand.remove(x)
+                g.discard_card(p, x)
+        return 0, pay
+    _opt(card, oc)
+
+
+@line("as an additional cost to cast this spell, you may sacrifice one or more creatures. when you do, copy this "
+      "spell for each creature sacrificed this way.")
+def _plumb(card, data, text, m):
+    def oc(g, p, c, cost):
+        pool = [x for x in p.creatures() if x.is_token and x.power <= 1
+                and not p.is_commander(getattr(x.card, "_real", None) or x.card)]
+        n = min(len(pool), max(0, (p.life - 10) // 2))
+        if n <= 0:
+            return 0, None
+
+        def pay():
+            k = 0
+            for v in pool[:n]:
+                if _on_bf(v):
+                    g.to_graveyard(v, "coste: sacrificio")
+                    k += 1
+            c._fx_copies = k
+            g.log(f"{p.name} sacrifica {k} criatura(s): {k} copia(s) de {c.name}")
+        return 0, pay
+    _opt(card, oc)
+
+
+@line("if the {1}{b} cost was paid, an opponent draws a card.")
+def _baleful(card, data, text, m):
+    old = card.on_cast_resolve
+
+    def eff(game, ctrl, targets, _o=old):
+        if _o:
+            _o(game, ctrl, targets)
+        if getattr(card, "_alt_paid", None) is None:
+            return
+        opps = [o for o in game.opponents(ctrl) if not o.lost]
+        if opps:
+            _choose_opt(game, ctrl, [(o.name, o) for o in opps], f"{card.name}: ¿qué rival roba?",
+                        lambda o: o.draw(1, game), bot_idx=opps.index(min(opps, key=lambda o: o.life)))
+    card.on_cast_resolve = eff
+
+
+@line("when you cast this spell, remove all counters from up to one target permanent or opponent. the next spell "
+      "you cast this turn costs {1} less to cast for each counter removed this way.")
+def _mutated_cultist(card, data, text, m):
+    def ct(game, ctrl):
+        perms = [x for pl in game.players for x in pl.battlefield if any(v > 0 for v in x.counters.values())
+                 and game.can_target(ctrl, x)]
+        opps = [o for o in game.opponents(ctrl) if not o.lost and (o.poison or getattr(o, "energy", 0)
+                                                                   or getattr(o, "rad", 0))]
+
+        def count(x):
+            if isinstance(x, Player):
+                return x.poison + getattr(x, "energy", 0) + getattr(x, "rad", 0)
+            return sum(v for v in x.counters.values() if v > 0)
+
+        def do(x):
+            n = count(x)
+            if isinstance(x, Player):
+                x.poison, x.energy, x.rad = 0, 0, 0
+            else:
+                x.counters = {k: v for k, v in x.counters.items() if v <= 0}
+            ctrl._cultist = (game.turn, n, getattr(ctrl, "spells_cast_turn", 0))
+            hooks = ctrl.__dict__.setdefault("cost_red_hooks", [])
+            if _cultist_disc not in hooks:
+                hooks.append(_cultist_disc)
+            game.log(f"{card.name}: se quitan {n} contador(es) de {x.name}")
+        # bot: los contadores que más le sirven al rival (+1/+1 rivales, lealtad), o los -1/-1 propios
+        good = [x for x in perms if x.controller is not ctrl] + opps
+        if not good:
+            return
+        _choose(game, ctrl, good, f"{card.name}: quitá todos los contadores de…", do,
+                key=lambda x: count(x), allow_none=True)
+    card.cast_trigger = ct
+
+
+def _cultist_disc(g, pl, c):
+    """El PRÓXIMO hechizo de este turno (aún no contado en spells_cast_turn al calcular su coste)."""
+    cu = getattr(pl, "_cultist", None)
+    return cu[1] if cu and cu[0] == g.turn and getattr(pl, "spells_cast_turn", 0) == cu[2] else 0
+
+
+@line("when the master of keys enters, put x +1/+1 counters on it and mill twice x cards.",
+      "when ~ enters, put x +1/+1 counters on it and mill twice x cards.")
+def _master_keys_etb(card, data, text, m):
+    def etb(game, ctrl, perm):
+        x = int(getattr(perm.card, "_cast_x", 0) or 0)
+        if x:
+            game.add_counters(perm, "+1/+1", x)
+        _cards().mill(game, ctrl, 2 * x)
+    _chain_etb(card, etb)
+
+
+@line("each enchantment card in your graveyard has escape. the escape cost is equal to the card's mana cost plus "
+      "exile three other cards from your graveyard.")
+def _master_keys_escape(card, data, text, m):
+    card.gy_play_grant = lambda g, s, p, c: ({"mode": "escape", "cost": c.cost, "after": "battlefield",
+                                              "exile_n": 3}
+                                             if "enchantment" in c.types and c.cost is not None else None)
+
+
+@line("during your turn, each instant and sorcery card in your graveyard has flashback. its flashback cost is equal "
+      "to its mana cost.")
+def _return_the_past(card, data, text, m):
+    card.gy_play_grant = lambda g, s, p, c: ({"mode": "flashback", "cost": c.cost, "after": "exile"}
+                                             if {"instant", "sorcery"} & c.types and c.cost is not None
+                                             and g.ap() is p else None)
+
+
+@line("whenever ~ attacks, target creature card in your graveyard that's an artifact or that has mana value 3 or less "
+      "gains escape until end of turn. the escape cost is equal to its mana cost plus exile two other cards from your "
+      "graveyard.")
+def _desdemona(card, data, text, m):
+    def cb(game, perm, **kw):
+        me = perm.controller
+        pool = sorted([c for c in me.graveyard if c.is_creature() and ("artifact" in c.types or _mv(c) <= 3)
+                       and c.cost is not None], key=lambda c: -_mv(c))
+
+        def give(c):
+            c._gy_play_tmp = (game.turn, me, {"mode": "escape", "cost": c.cost, "after": "battlefield",
+                                              "exile_n": 2})
+            game.log(f"{c.name} gana escape hasta el fin del turno")
+        _cd()._b31_pick_card(game, me, pool, f"{perm.name}: criatura que gana escape", give, allow_none=False)
+    _chain(card, "attacks", cb)
+
+
+@line("when ~ dies, you may cast it from your graveyard as an adventure until the end of your next turn.")
+def _hildibrand(card, data, text, m):
+    def cb(game, perm, **kw):
+        if not (kw.get("self_death") or kw.get("subject") is perm):
+            return
+        me = perm.controller
+        c = getattr(perm.card, "_real", None) or perm.card
+        adv = getattr(c, "adventure", None)
+        if not adv:
+            return
+        # hasta el fin de tu PRÓXIMO turno (los turnos se numeran por asiento)
+        n = len(game.players)
+        d = (game.players.index(me) - game.active_index) % n
+        until = game.turn + (d or n)
+        c._gy_play_tmp = (until, me, {"mode": "adventure_gy", "cost": adv["cost"], "after": "exile_adventure",
+                                       "adventure": True})
+        game.log(f"{c.name} se puede lanzar como aventura desde el cementerio hasta el fin de tu próximo turno")
+    _chain(card, "death", cb)
+
+
+@line("whenever you discard a nonland card, you may cast it from your graveyard.")
+def _oskar_cast(card, data, text, m):
+    def cb(game, perm, **kw):
+        c, me = kw.get("card"), perm.controller
+        if c is None or c.is_land() or kw.get("player") is not me:
+            return
+
+        def do(g):
+            if c in me.graveyard and c.cost is not None:
+                if me.can_pay(g.effective_cost(me, c)):
+                    _may(g, me, f"{perm.name}: ¿lanzar {c.name} desde el cementerio?",
+                         lambda: _cast_from_zone(g, me, c, me.graveyard))
+        _push(game, me, do, perm, perm.name)
+    _chain(card, "discarded", cb)
+
+
+def _cast_from_zone(game, ctrl, card, zone):
+    """Lanzar `card` pagando su coste normal desde `zone` (vuelve ahí si no se pudo)."""
+    from engine import ReactionPause
+    if card not in zone:
+        return False
+    zone.remove(card)
+    ok = False
+    try:
+        ok = bool(game.cast(ctrl, card, targets=game._auto_targets(ctrl, card)))
+    except ReactionPause:
+        ok = True
+        raise
+    finally:
+        if not ok and card not in zone:
+            zone.append(card)
+    return ok
+
+
+@line("each vampire creature card you own that isn't on the battlefield has madness. the madness cost is equal to its "
+      "mana cost.")
+def _falkenrath(card, data, text, m):
+    card.madness_grant = lambda g, s, p, c: c.cost if c.is_creature() and "vampire" in _subs(c) else None
+
+
+@line("when this creature enters, if its madness cost was paid, you may return target creature card from a graveyard "
+      "to its owner's hand.")
+def _grave_scrabbler(card, data, text, m):
+    def etb(game, ctrl, perm):
+        c = getattr(perm.card, "_real", None) or perm.card
+        if not c.__dict__.pop("_madness_paid", False):
+            return
+        pairs = sorted([(o, x) for o in game.players for x in o.graveyard if x.is_creature()],
+                       key=lambda ox: (ox[0] is not ctrl, -_mv(ox[1])))
+
+        def ret(ox):
+            o, x = ox
+            if x in o.graveyard:
+                o.graveyard.remove(x)
+                o.hand.append(x)
+                game.log(f"{x.name} vuelve a la mano de {o.name}")
+        _cd()._choose_gy_card(game, ctrl, pairs, f"{perm.name}: criatura a devolver a la mano", ret,
+                              allow_none=True)
+    _chain_etb(card, etb)
+
+
+def _rep_grant(card, pred):
+    card.replicate_grant = lambda g, s, p, c: c.cost if c.cost is not None and pred(c) else None
+
+
+@line("each instant and sorcery spell you cast has replicate. the replicate cost is equal to its mana cost.")
+def _djinn(card, data, text, m):
+    _rep_grant(card, lambda c: bool({"instant", "sorcery"} & c.types))
+
+
+@line("each sliver spell you cast has replicate. the replicate cost is equal to its mana cost.")
+def _hatchery_grant(card, data, text, m):
+    _rep_grant(card, lambda c: "sliver" in _subs(c))
+
+
+@line("replicate {1}{g}")
+def _hatchery_own(card, data, text, m):
+    card.replicate_full = parse_cost("1G")
+
+
+@line("science teacher — each saga spell you cast has replicate. the replicate cost is equal to its mana cost.")
+def _ian(card, data, text, m):
+    _rep_grant(card, lambda c: "saga" in _subs(c))
+
+
+def _alt(card, fn, used=None):
+    card.alt_cost_grant = fn
+    if used is not None:
+        card.alt_cost_used = used
+
+
+def _once_turn_used(g, src, p, c):
+    src._alt_used_turn = g.turn
+
+
+@line("once each turn, you may pay {0} rather than pay the mana cost for a spell you cast with mana value x or less, "
+      "where x is the number of time counters on this enchantment.")
+def _as_foretold(card, data, text, m):
+    _alt(card, lambda g, s, p, c: Cost(0, ()) if s.__dict__.get("_alt_used_turn") != g.turn
+         and _mv(c) <= s.counters.get("time", 0) else None, _once_turn_used)
+
+
+@line("once each turn, you may pay {0} rather than pay the mana cost for a colorless spell you cast from your hand.")
+def _darksteel_monolith(card, data, text, m):
+    _alt(card, lambda g, s, p, c: Cost(0, ()) if s.__dict__.get("_alt_used_turn") != g.turn
+         and not _pips_of(c) and c in p.hand else None, _once_turn_used)
+
+
+@line("you may pay {w}{u}{b}{r}{g} rather than pay the mana cost for spells you cast.")
+def _fist_of_suns(card, data, text, m):
+    _alt(card, lambda g, s, p, c: parse_cost("WUBRG"))
+
+
+@line("you may pay eight {e} rather than pay the mana cost for permanent spells you cast.")
+def _nissa_energy(card, data, text, m):
+    def grant(g, s, p, c):
+        if getattr(p, "energy", 0) < 8 or not (c.types & {"creature", "artifact", "enchantment", "planeswalker",
+                                                          "land", "battle"}):
+            return None
+        # el bot gasta la energía solo si no puede pagar el coste normal
+        return Cost(0, ()) if not p.can_pay(c.cost) else None
+
+    def used(g, s, p, c):
+        p.energy = getattr(p, "energy", 0) - 8
+        g.log(f"{p.name} paga ocho {{E}} en lugar del coste de {c.name}")
+    _alt(card, grant, used)
+
+
+@line("you may pay {0} rather than pay the mana cost for zombie creature spells you cast.")
+def _rooftop_storm(card, data, text, m):
+    _alt(card, lambda g, s, p, c: Cost(0, ()) if c.is_creature() and "zombie" in _subs(c) else None)
+
+
+@line("once each turn, you may pay {0} rather than pay the mana cost for a creature spell you cast from exile.")
+def _tlincalli(card, data, text, m):
+    _alt(card, lambda g, s, p, c: Cost(0, ()) if s.__dict__.get("_alt_used_turn") != g.turn and c.is_creature()
+         and (c in p.exile or c in getattr(p, "exile_play", ()) or getattr(c, "_cast_zone", None) == "exile")
+         else None, _once_turn_used)
+
+
+def _encore_ab(c):
+    def eff(g, p, card):
+        import copy as _cp
+        for o in g.opponents(p):
+            if o.lost:
+                continue
+            tok = g.move_to_battlefield(_cp.deepcopy(card), p, is_token=True)
+            if tok is None:
+                continue
+            tok.temp_keywords.add("haste")
+            tok.summoning_sick = False
+            tok.must_attack = True
+            tok.attack_forbid_self = (lambda gg, x, dpl, d, _o=o: dpl is not _o and not _o.lost)
+            g.delayed_end.append(lambda gg, _t=tok: gg.to_graveyard(_t, "encore") if _on_bf(_t) else None)
+        g.log(f"{p.name}: encore de {card.name}")
+    return {"cost": c.cost, "label": "Encore", "exile_self": True, "effect": eff, "sorcery_speed": True}
+
+
+@line("each artifact creature card in your graveyard has encore. its encore cost is equal to its mana cost.")
+def _wire_surgeons(card, data, text, m):
+    card.gy_ability_grant = lambda g, s, p, c: [_encore_ab(c)] if (
+        c.is_creature() and "artifact" in c.types and c.cost is not None) else []
+
+
+def _scavenge_ab(c):
+    def eff(g, p, card):
+        n = max(0, getattr(card, "power", 0) or 0)
+        pool = [x for x in p.creatures()]
+        if not pool or not n:
+            return
+        _choose(g, p, pool, f"Scavenge: {n} contadores +1/+1",
+                lambda x: g.add_counters(x, "+1/+1", n) if _on_bf(x) else None,
+                key=lambda x: (x.has("flying") or x.has("trample"), x.power))
+    return {"cost": c.cost, "label": "Scavenge", "exile_self": True, "effect": eff, "sorcery_speed": True}
+
+
+@line("each creature card in your graveyard has scavenge. the scavenge cost is equal to its mana cost.")
+def _young_deathclaws(card, data, text, m):
+    card.gy_ability_grant = lambda g, s, p, c: [_scavenge_ab(c)] if c.is_creature() and c.cost is not None else []
+
+
+@line("when this aura enters, enchanted opponent creates a clue token, a food token, and a junk token.")
+def _overencumbered_tag(card, data, text, m):
+    _overencumbered_etb(card, data, text, m)
+    card.tags = set(card.tags) | {"gives_opp_tokens"}
+
+
+# --------------------------------------------------------------------------- #
+# VARIOS
+# --------------------------------------------------------------------------- #
+
+@line("whenever a player attacks you, you may attach this aura to that player.")
+def _archnemesis(card, data, text, m):
+    def cb(game, perm, **kw):
+        a, d = kw.get("attacker"), kw.get("defender")
+        me = perm.controller
+        if a is None or d is not me:
+            return
+        who = a.controller
+        key = (getattr(game, "_combat_seq", 0), id(who))
+        if perm.__dict__.get("_an_last") == key or who not in game.opponents(me) \
+                or getattr(perm, "enchanting_player", None) is who:
+            return
+        perm._an_last = key
+
+        def move():
+            if _on_bf(perm) and not who.lost:
+                perm.enchanting_player = who
+                game.log(f"{perm.name} se anexa a {who.name}")
+        _may(game, me, f"{perm.name}: ¿anexarla a {who.name}?", move)
+    _chain(card, "attacks_you", cb)
+
+
+@line("at the beginning of your end step, put a coin counter on another target creature.")
+def _athreos_coin(card, data, text, m):
+    def cb(game, perm, **kw):
+        me = perm.controller
+        pool = [x for pl in game.players for x in pl.battlefield
+                if x is not perm and x.is_creature() and game.can_target(me, x)]
+        # bot: la mejor criatura rival sin moneda (si muere o se exilia, vuelve bajo su control)
+        _choose(game, me, pool, f"{perm.name}: contador moneda sobre otra criatura",
+                lambda x: game.add_counters(x, "coin", 1) if _on_bf(x) else None,
+                key=lambda x: (x.controller is not me, not x.counters.get("coin"), x.power + x.toughness))
+    _chain(card, "end_step", cb)
+
+
+@line("whenever a creature with a coin counter on it dies or is put into exile, return that card to the battlefield "
+      "under your control.")
+def _athreos_return(card, data, text, m):
+    def cb(game, perm, **kw):
+        s = kw.get("subject")
+        if s is None or s is perm or s.is_token or not s.counters.get("coin") or not s.card.is_creature():
+            return
+        c = getattr(s.card, "_real", None) or s.card
+        me = perm.controller
+
+        def ret(g):
+            for pl in g.players:
+                for zone in (pl.graveyard, pl.exile):
+                    if c in zone:
+                        zone.remove(c)
+                        pm = g.move_to_battlefield(c, me)
+                        if pm is not None and pl is not me:
+                            pm._owner_pl = pl
+                        g.log(f"{perm.name}: {c.name} vuelve al campo bajo el control de {me.name}")
+                        return
+        _push(game, me, ret, perm, perm.name)
+    _chain(card, "other_leaves", cb)
+
+
+def _divide_damage(game, ctrl, src, n, cap):
+    """'N damage divided as you choose among up to `cap` targets'."""
+    opps = [o for o in game.opponents(ctrl) if not o.lost and not o.has_hexproof()]
+    perms = [x for o in game.opponents(ctrl) for x in o.battlefield
+             if (x.is_creature() or x.is_planeswalker()) and game.can_target(ctrl, x)]
+    if _hu(game, ctrl):
+        _cd()._human_divide(game, ctrl, src, n, cap, perms, opps)
+        return
+    left, used = n, 0
+    for x in sorted([x for x in perms if x.is_creature()], key=lambda x: -(x.power + x.toughness)):
+        need = max(1, x.toughness - x.damage)
+        if x.has("indestructible") or need > left or used >= cap:
+            continue
+        game.deal_damage(src, x, need)
+        left -= need
+        used += 1
+    if left > 0 and opps and used < cap:
+        game.deal_damage(src, min(opps, key=lambda o: o.life), left)
+    game.sba()
+
+
+@line("whenever this creature attacks, you get {e}{e}, then you may pay eight {e}. when you do, this creature deals "
+      "8 damage divided as you choose among up to eight targets.")
+def _blaster_hulk_attack(card, data, text, m):
+    def cb(game, perm, **kw):
+        me = perm.controller
+        me.energy = getattr(me, "energy", 0) + 2
+        if me.energy < 8:
+            return
+
+        def pay():
+            if me.energy >= 8:
+                me.energy -= 8
+                _push(game, me, lambda g: _divide_damage(g, me, perm, 8, 8), perm, perm.name)
+        _may(game, me, f"{perm.name}: ¿pagar ocho {{E}} para repartir 8 de daño?", pay)
+    _chain(card, "attacks", cb)
+
+
+@line("when this creature enters, you may pay {2}{r} any number of times. when you pay this cost one or more times, "
+      "put that many +1/+1 counters on this creature, then exile up to that many target instant and/or sorcery cards "
+      "with mana value 3 or less from your graveyard and copy them. you may cast any number of the copies without "
+      "paying their mana costs.")
+def _bloodthirsty_adversary(card, data, text, m):
+    unit = parse_cost("2R")
+
+    def etb(game, ctrl, perm):
+        k = 0
+        while k < 10 and ctrl.can_pay(Cost(unit.generic * (k + 1), tuple(unit.pips) * (k + 1))):
+            k += 1
+        elig = [c for c in ctrl.graveyard if {"instant", "sorcery"} & c.types and _mv(c) <= 3]
+        if k == 0:
+            return
+
+        def do(n):
+            if n <= 0 or not ctrl.pay(Cost(unit.generic * n, tuple(unit.pips) * n)):
+                return
+            game.log(f"{ctrl.name} paga {{2}}{{R}} ×{n} ({perm.name})")
+
+            def reflex(g):
+                if _on_bf(perm):
+                    g.add_counters(perm, "+1/+1", n)
+                pool = sorted([c for c in ctrl.graveyard if {"instant", "sorcery"} & c.types and _mv(c) <= 3],
+                              key=lambda c: -_mv(c))[:n]
+                for c in pool:
+                    ctrl.graveyard.remove(c)
+                    ctrl.exile.append(c)
+                    g.log(f"{ctrl.name} exilia {c.name} y lo copia")
+                for c in pool:
+                    cp = copy.deepcopy(c)
+                    cp._spell_copy = True
+                    _cast_free(g, ctrl, cp)
+            _push(game, ctrl, reflex, perm, perm.name)
+        if _hu(game, ctrl):
+            _choose_opt(game, ctrl, [(f"{i} {'vez' if i == 1 else 'veces'}", i) for i in range(0, k + 1)],
+                        f"{perm.name}: ¿cuántas veces pagás {{2}}{{R}}?", do)
+            return
+        do(min(k, max(1, len(elig))))
+    _chain_etb(card, etb)
+
+
+@line("when this creature is turned face up, counter target spell. if that spell is countered this way, exile it "
+      "instead of putting it into its owner's graveyard. you may cast that card without paying its mana cost for as "
+      "long as it remains exiled.")
+def _kheru(card, data, text, m):
+    def cb(game, perm, **kw):
+        if kw.get("subject") is not perm:
+            return
+        me = perm.controller
+        objs = [o for o in game.stack if str(getattr(o, "label", "")).startswith("spell:")
+                and getattr(o, "source", None) is not None and o.controller is not me]
+        if not objs:
+            return
+
+        def counter(o):
+            c, owner = o.source, o.controller
+            if not game.counter_spell(o):
+                return
+            if c in owner.graveyard:
+                owner.graveyard.remove(c)
+            elif c in owner.exile:
+                owner.exile.remove(c)
+            else:
+                return                    # comandante (volvió a la zona de mando) o copia
+            c._owner_pl = owner
+            c._ep_owner = owner
+            c._ep_until = None
+            c._play_cost = Cost(0, ())
+            me.exile_play.append(c)
+            game.log(f"{perm.name}: contrarresta y exilia {c.name}; {me.name} puede lanzarlo gratis")
+        opts = [(f"{o.source.name} ({o.controller.name})", o) for o in objs]
+        best = max(range(len(objs)), key=lambda i: _mv(objs[i].source))
+        _choose_opt(game, me, opts, f"{perm.name}: ¿qué hechizo contrarrestás?", counter, bot_idx=best)
+    _chain(card, "turned_face_up", cb)
+
+
+@line("you may have this creature enter as a copy of a creature an opponent controls, except it has \"other "
+      "creatures with the same name as this creature are goaded.\"")
+def _mocking_doppelganger(card, data, text, m):
+    def etb(game, ctrl, perm):
+        pool = [x for o in game.opponents(ctrl) for x in o.battlefield if x.is_creature() and x is not perm]
+        if not pool:
+            return
+        human = _hu(game, ctrl)
+        if human:
+            perm.temp_pt[1] += 1000        # el 0/0 no muere mientras el humano elige
+
+        def become(tg):
+            if human:
+                perm.temp_pt[1] -= 1000
+            new = _cd()._copy_card(tg.card)
+            new.static_goad = (lambda g, src, pm: pm is not src and pm.is_creature() and pm.name == src.name)
+            perm.card = new
+            game._any_static_goad = True
+            game.log(f"{ctrl.name}: {perm.name} entra como copia de {tg.name} (las otras {tg.name} quedan provocadas)")
+            if new.on_etb:
+                new.on_etb(game, ctrl, perm)
+            game.sba()
+
+        def none():
+            if human:
+                perm.temp_pt[1] -= 1000
+                game.sba()
+        if human:
+            C = _cd()
+            C._human_target_choice(game, ctrl, "etb_target", f"{perm.name}: elegí qué copiar",
+                                   [(C._tgt_label(game, x), x) for x in pool], become, allow_none=True,
+                                   on_none=none)
+            return
+        become(max(pool, key=_pval))
+    _chain_etb(card, etb)
+
+
+@line("when this creature enters, each opponent creates a 1/1 red pirate creature token with \"this token can't "
+      "block\" and \"creatures you control attack each combat if able.\"")
+def _pursued_whale(card, data, text, m):
+    def etb(game, ctrl, perm):
+        for o in game.opponents(ctrl):
+            if o.lost:
+                continue
+            tk = _cards().make_token(game, o, "Pirate", 1, 1, subtypes=("Pirate",), colors=("R",))
+            if tk is not None:
+                tk.card.cant_block_static = True
+                tk.card.forced_attack = "own"
+    _chain_etb(card, etb)

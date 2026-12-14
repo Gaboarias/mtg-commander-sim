@@ -1524,9 +1524,9 @@ class InteractiveGame:
                 fc = getattr(c, "foretell", None)
                 if fc is not None:
                     foretell_hand.append({"i": i, "name": c.name,
-                                          "playable": p.can_pay(Cost(2, ()))})
+                                          "playable": p.can_pay(self.g.special_cost(p, c, "foretell", Cost(2, ())))})
             for i, c in enumerate(p.graveyard):   # habilidades activadas desde el cementerio
-                for j, ab in enumerate(getattr(c, "gy_abilities", ()) or ()):
+                for j, ab in enumerate(self.g.gy_abilities_of(p, c)):
                     cost = ab.get("cost")
                     gy_abilities.append({"i": i, "index": j, "name": c.name,
                                          "label": ab.get("label", "Habilidad"),
@@ -1580,7 +1580,7 @@ class InteractiveGame:
                         "target_count": 1, "targets": [], "modes": [], "mode_pick": 1})
                 # Dash / Blitz: cast alternativo con prisa.
                 for _kw, _attr in (("dash", "dash_cost"), ("blitz", "blitz_cost")):
-                    _co = getattr(c, _attr, None)
+                    _co = self.g.alt_haste_cost(p, c, _kw)
                     if _co and p.can_pay(_co):
                         casts.append({
                             "i": i, "name": f"{c.name} ({_kw})", "zone": _kw,
@@ -1637,7 +1637,7 @@ class InteractiveGame:
                 for _z, _lbl, _co in (
                         ("overload", "sobrecarga", getattr(c, "overload_cost", None)),
                         ("plot", "plot: jugarla en otro turno gratis",
-                         getattr(c, "plot_cost", None)),
+                         self.g.special_cost(p, c, "plot", getattr(c, "plot_cost", None))),
                         ("warp", "warp", getattr(c, "warp_cost", None)),
                         ("prototype", "prototipo", (getattr(c, "prototype", None) or {}).get("cost")),
                         ("impending", f"inminente {getattr(c, 'impending_n', 0)}",
@@ -2085,7 +2085,7 @@ class InteractiveGame:
         me = self.human()
         out = []
         for i, c in enumerate(me.graveyard):
-            for j, ab in enumerate(getattr(c, "gy_abilities", ()) or ()):
+            for j, ab in enumerate(self.g.gy_abilities_of(me, c)):
                 if ab.get("cost") is None or me.can_pay(ab.get("cost")):
                     out.append({"i": i, "index": j, "name": c.name,
                                 "label": ab.get("label", "Habilidad"),
@@ -2187,7 +2187,7 @@ class InteractiveGame:
                                   "cost": _cost_str_cost(ab.get("cost"))})
         gy_abilities = []
         for i, c in enumerate(me.graveyard):
-            for j, ab in enumerate(getattr(c, "gy_abilities", ()) or ()):
+            for j, ab in enumerate(self.g.gy_abilities_of(me, c)):
                 if ab.get("cost") is None or me.can_pay(ab.get("cost")):
                     gy_abilities.append({"i": i, "index": j, "name": c.name,
                                          "label": ab.get("label", "Habilidad"),

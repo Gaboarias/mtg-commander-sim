@@ -496,3 +496,241 @@ def test_treasure_nabber_steals_mana_artifact():
     ops[0].pay(Cost(1, ()))
     run(g)
     assert rk.controller is me
+
+
+# --------------------------------------------------------------- costes --
+def _spell(name="S", cost="3", types=("sorcery",), subtypes=(), oracle="Draw a card."):
+    from test_parser_corpus import build
+    return build(name, "{" + "}{".join(cost) + "}", " ".join(t.capitalize() for t in types)
+                 + (" — " + " ".join(subtypes) if subtypes else ""), oracle)
+
+
+def test_alisaie_second_spell_discount():
+    g, me, ops = new_game()
+    put(g, real("Alisaie Leveilleur"), me)
+    c = _spell(cost="4")
+    me.spells_cast_turn = 0
+    assert g.effective_cost(me, c).cmc == 4
+    me.spells_cast_turn = 1
+    assert g.effective_cost(me, c).cmc == 2
+
+
+def test_arcane_melee_affects_everyone_and_tithe_taker():
+    g, me, ops = new_game()
+    put(g, real("Arcane Melee"), me)
+    s = _spell(cost="4", types=("instant",))
+    assert g.effective_cost(ops[0], s).cmc == 2
+    put(g, real("Tithe Taker"), me)
+    g.active_index = 0
+    assert g.effective_cost(ops[0], s).cmc == 3
+    g.active_index = 1
+    assert g.effective_cost(ops[0], s).cmc == 2
+
+
+def test_morophon_removes_colored_pips():
+    g, me, ops = new_game()
+    mo = put(g, real("Morophon, the Boundless"), me)
+    mo.chosen_type = "Elf"
+    elf = creature("Elfy", "1GG", 2, 2, subtypes=("Elf",))
+    ec = g.effective_cost(me, elf)
+    assert ec.cmc == 2 and list(ec.pips) == ["G"]
+
+
+def test_self_reductions():
+    g, me, ops = new_game()
+    for _ in range(3):
+        put(g, creature("Art", "1", 1, 1), ops[0]).card.types.add("artifact")
+    ch = real("Cavern-Hoard Dragon")
+    assert g.effective_cost(me, ch).cmc == 9 - 3
+    li = real("Licia, Sanguine Tribune")
+    g.gain_life(me, 4)
+    assert g.effective_cost(me, li).cmc == 8 - 4
+
+
+def test_target_cost_mods_kopala_and_killian():
+    g, me, ops = new_game()
+    put(g, real("Kopala, Warden of Waves"), me)
+    mf = cr(g, me, "Fish", 1, 1, subtypes=("Merfolk",))
+    from test_parser_corpus import build
+    bolt = build("Shock", "{R}", "Instant", "Shock deals 2 damage to any target.")
+    give_lands(g, ops[0], 2, colors=(R,))
+    ops[0].hand.append(bolt)
+    assert not g.cast(ops[0], bolt, targets=[mf])          # {R} + {2} con 2 tierras: no alcanza
+    give_lands(g, ops[0], 1, colors=(R,))
+    assert g.cast(ops[0], bolt, targets=[mf])
+
+
+def test_fluctuator_and_gavi_cycling():
+    g, me, ops = new_game()
+    put(g, real("Fluctuator"), me)
+    c = _spell()
+    c.cycling = parse_cost("3")
+    assert g.cycling_cost(me, c).cmc == 1
+    put(g, real("Gavi, Nest Warden"), me)
+    assert g.cycling_cost(me, c).cmc == 0
+
+
+def test_tezzeret_first_artifact_ability_discount():
+    g, me, ops = new_game()
+    put(g, real("Tezzeret, Betrayer of Flesh"), me)
+    from test_parser_corpus import build
+    rock = put(g, build("Rocky", "{2}", "Artifact", "{2}, {T}: Draw a card."), me)
+    give_lands(g, me, 1)
+    h = len(me.hand)
+    assert g.activate_ability(rock, 0)                    # {2} -> {0}
+    run(g)
+    assert len(me.hand) == h + 1
+
+
+def test_as_foretold_alt_cost_once_per_turn():
+    g, me, ops = new_game()
+    af = put(g, real("As Foretold"), me)
+    af.counters["time"] = 3
+    s1, s2 = _spell("A", cost="3"), _spell("B", cost="3")
+    me.hand += [s1, s2]
+    assert g.cast(me, s1)
+    run(g)
+    assert not g.cast(me, s2)                              # sin tierras: el segundo no es gratis
+
+
+def test_fist_of_suns_and_rooftop_storm():
+    g, me, ops = new_game()
+    put(g, real("Rooftop Storm"), me)
+    z = creature("Zed", "5B", 5, 5, subtypes=("Zombie",))
+    assert g.effective_cost(me, z).cmc == 0
+
+
+def test_replicate_grant_djinn():
+    g, me, ops = new_game()
+    put(g, real("Djinn Illuminatus"), me)
+    give_lands(g, me, 4)
+    s = _spell(cost="2")
+    me.hand.append(s)
+    h = len(me.hand)
+    assert g.cast(me, s)
+    run(g)
+    assert len(me.hand) == h - 1 + 2                       # original + 1 copia
+
+
+def test_chorus_extra_counters():
+    g, me, ops = new_game()
+    put(g, real("Chorus of the Conclave"), me)
+    give_lands(g, me, 5)
+    c = creature("Bear", "2", 2, 2)
+    me.hand.append(c)
+    assert g.cast(me, c)
+    run(g)
+    pm = next(x for x in me.battlefield if x.name == "Bear")
+    assert pm.counters.get("+1/+1") == 3
+
+
+def test_eliminate_the_competition_sacrifices_x():
+    g, me, ops = new_game()
+    give_lands(g, me, 5, colors=(B,))
+    t1, t2 = cr(g, me, "T1", 1, 1), cr(g, me, "T2", 1, 1)
+    o1, o2 = cr(g, ops[0], "O1", 4, 4), cr(g, ops[0], "O2", 3, 3)
+    e = real("Eliminate the Competition")
+    me.hand.append(e)
+    assert g.cast(me, e)
+    run(g)
+    assert t1 not in me.battlefield and t2 not in me.battlefield
+    assert o1 not in ops[0].battlefield and o2 not in ops[0].battlefield
+
+
+def test_calamity_reveal_and_exile():
+    g, me, ops = new_game()
+    give_lands(g, me, 6)
+    cal = real("Calamity of the Titans")
+    cal.cost = parse_cost("6")
+    cal.__dict__["_mc_printed"] = cal.cost
+    me.hand += [cal, creature("Ulamog", "10", 10, 10)]
+    small = cr(g, ops[0], "Small", 2, 2, cost="3")
+    assert g.cast(me, cal)
+    run(g)
+    assert small not in ops[0].battlefield
+
+
+def test_magmatic_insight_needs_land_discard():
+    g, me, ops = new_game()
+    give_lands(g, me, 1, colors=(R,))
+    mi = real("Magmatic Insight")
+    me.hand = [mi]
+    assert not g.cast(me, mi)
+    me.hand.append(land("Mountain", [R], basic=True))
+    assert g.cast(me, mi)
+    run(g)
+    assert any(c.name == "Mountain" for c in me.graveyard)
+
+
+def test_return_the_past_and_wire_surgeons_grants():
+    g, me, ops = new_game()
+    put(g, real("Return the Past"), me)
+    s = _spell(cost="2")
+    me.graveyard.append(s)
+    g.active_index = 0
+    assert g.gy_play_of(me, s).get("mode") == "flashback"
+    g.active_index = 1
+    assert not g.gy_play_of(me, s)
+    put(g, real("Wire Surgeons"), me)
+    a = creature("Bot", "3", 3, 3)
+    a.types.add("artifact")
+    me.graveyard.append(a)
+    assert any(ab["label"] == "Encore" for ab in g.gy_abilities_of(me, a))
+
+
+def test_energy_spent_reduces_blaster_hulk():
+    g, me, ops = new_game()
+    me.energy = 5
+    me.energy -= 3
+    assert g.effective_cost(me, real("Blaster Hulk")).cmc == 8 - 3
+
+
+def test_unbound_flourishing_doubles_x():
+    g, me, ops = new_game()
+    put(g, real("Unbound Flourishing"), me)
+    from test_parser_corpus import build
+    hy = build("Hydra", "{X}{G}", "Creature — Hydra", "This creature enters with X +1/+1 counters on it.", 0, 0)
+    give_lands(g, me, 3)
+    me.hand.append(hy)
+    assert g.cast(me, hy, x_value=2)
+    run(g)
+    pm = next(x for x in me.battlefield if x.name == "Hydra")
+    assert pm.counters.get("+1/+1") == 4
+
+
+def test_kheru_counters_and_steals():
+    g, me, ops = new_game()
+    from test_parser_corpus import build
+    kh = put(g, real("Kheru Spellsnatcher"), me)
+    s = _spell("Big", cost="5")
+    from engine import StackObject
+    g.stack.append(StackObject(ops[0], lambda gg: None, source=s, label="spell:Big"))
+    g.emit("turned_face_up", player=me, perm=kh)
+    run(g)
+    assert s in me.exile_play and s.__dict__.get("_owner_pl") is ops[0]
+
+
+def test_mocking_doppelganger_goads_namesakes():
+    g, me, ops = new_game()
+    t = cr(g, ops[0], "Twin", 3, 3)
+    md = put(g, real("Mocking Doppelganger"), me)
+    assert md.name == "Twin" and t.goaded and me in t.goaders()
+
+
+def test_pursued_whale_pirates():
+    g, me, ops = new_game()
+    put(g, real("Pursued Whale"), me)
+    pir = [x for x in ops[0].battlefield if x.name == "Pirate"]
+    assert pir and pir[0].cant_block and pir[0].card.forced_attack == "own"
+
+
+def test_athreos_returns_coin_creature():
+    g, me, ops = new_game()
+    at = put(g, real("Athreos, Shroud-Veiled"), me)
+    v = cr(g, ops[0], "V", 3, 3)
+    g.emit("end_step", player=me)
+    run(g)
+    assert v.counters.get("coin") == 1
+    g.destroy(v)
+    run(g)
+    assert any(x.name == "V" for x in me.battlefield)

@@ -5578,6 +5578,10 @@ def _wire_aura(card, oracle):
         # el preferido primero (orden estable: con aura_no_untap, las giradas primero)
         _crs = [x for x in pool if x.is_creature()]
         best = max(_crs, key=lambda x: (x.power, x.toughness)) if _crs else pool[0]
+        _pref = perm.card.__dict__.pop("_aura_host_pref", None)
+        if _pref in pool:
+            best = _pref                          # objetivo ya fijado al lanzarla (descuento por objetivo)
+            pool = [_pref]
         pool = [best] + [pm for pm in pool if pm is not best]
 
         def _host(host, _perm=perm):
@@ -22318,6 +22322,7 @@ def build_card_from_data(data: dict) -> Card:
         # efectos por línea que el parser genérico no cubre (cardfx + fx_*.py)
         if not data.get("_no_choose"):
             import cardfx
+            c.__dict__.setdefault("_mc_printed", c.cost)   # coste impreso (costes alternativos otorgados)
             cardfx.apply(c, data)
         return c
     except RecursionError:

@@ -821,6 +821,20 @@ class Player:
                 self.__dict__.setdefault("_gy_left_pending", []).extend(gone)
 
     @property
+    def energy(self):
+        return self.__dict__.get("_energy", 0)
+
+    @energy.setter
+    def energy(self, v):
+        # "{E} you've paid or lost this turn" (Blaster Hulk): se registra toda baja de energía
+        old = self.__dict__.get("_energy", 0)
+        self.__dict__["_energy"] = v
+        g = self.__dict__.get("_game")
+        if g is not None and v < old:
+            _el = self.__dict__.get("_energy_lost")
+            self.__dict__["_energy_lost"] = (g.turn, (_el[1] if _el and _el[0] == g.turn else 0) + (old - v))
+
+    @property
     def life(self):
         return self.__dict__.get("_life", 0)
 
@@ -2724,7 +2738,8 @@ class Game:
         for _fa, _fg in (("static_goad", "_any_static_goad"), ("no_block_pred", "_any_no_block_pred"),
                          ("attack_forbid", "_any_attack_forbid"), ("dmg_replace", "_any_dmg_replace"),
                          ("cost_mod_target", "_any_cost_mod_target"), ("ability_cost_mod", "_any_ability_cost_mod"),
-                         ("dmg_no_lifeloss", "_any_dmg_no_lifeloss"), ("cast_forbid", "_any_cast_forbid")):
+                         ("dmg_no_lifeloss", "_any_dmg_no_lifeloss"), ("cast_forbid", "_any_cast_forbid"),
+                         ("alt_cost_grant", "_any_alt_grant"), ("spell_pip_discount", "_any_pip_discount")):
             if getattr(card, _fa, None) is not None:     # ganchos genéricos (fx_*.py): se activan al entrar
                 setattr(self, _fg, True)
         if card.enters_tapped:
@@ -2807,6 +2822,10 @@ class Game:
                 perm.counters["+1/+1"] = perm.counters.get("+1/+1", 0) + _dd
             if player.__dict__.get("_enter_counter_until"):     # Arlinn +1: "until your next turn"
                 perm.counters["+1/+1"] = perm.counters.get("+1/+1", 0) + 1
+        _xc = card.__dict__.pop("_etb_extra_counters", None)
+        if _xc:                                  # "enters with that many additional +1/+1 counters"
+            for _k, _n in _xc.items():
+                perm.counters[_k] = perm.counters.get(_k, 0) + _n
         player.battlefield.append(perm)
         if getattr(card, "prevent_static", None):
             self._prev_static_on = True
@@ -3146,6 +3165,9 @@ class Game:
             extra = [x for x in (getattr(card, "_extra_cards", None) or []) if x is not card._real]
             card = card._real
         owner = self.commander_owner(card)
+        _own = perm.__dict__.get("_owner_pl")
+        if _own is not None and not _own.lost:
+            ctrl = _own                       # al exilio de su DUEÑO (control prestado)
         ctrl.exile.extend(extra)
         if owner is not None:
             owner.command.append(card)
@@ -3353,6 +3375,11 @@ class Game:
             return
         mad = getattr(card, "madness", None)
         if mad is None:
+            for _src in list(ctrl.battlefield):
+                _f = getattr(_src.card, "madness_grant", None)
+                if _f is not None and not _src.abilities_off():
+                    mad = _f(self, _src, ctrl, card) or mad   # "each Vampire creature card you own has madness"
+        if mad is None:
             ctrl.graveyard.append(card)
             self.emit("to_graveyard", player=ctrl, card=card)
             return
@@ -3382,6 +3409,7 @@ class Game:
             ok = False
             try:
                 card.cost = mad
+                card._madness_paid = True            # "if its madness cost was paid"
                 g.log(f"{c.name} lanza {card.name} por madness")
                 ok = g.cast(c, card, targets=targets)
             except ReactionPause:
@@ -4098,6 +4126,19 @@ class Game:
                         card._alt_kind = _kind
                 except Exception:  # noqa: BLE001
                     pass
+        # costes alternativos OTORGADOS por permanentes (`card.alt_cost_grant(game, fuente, jugador,
+        # hechizo) -> Cost`: As Foretold, Fist of Suns, Rooftop Storm…), solo sobre el coste impreso
+        card.__dict__["_alt_grant"] = None
+        if getattr(self, "_any_alt_grant", False) and card._alt_kind is None \
+                and card.cost is card.__dict__.get("_mc_printed", card.cost):
+            for _src in list(player.battlefield):
+                _f = getattr(_src.card, "alt_cost_grant", None)
+                if _f is None or _src.abilities_off():
+                    continue
+                _alt = _f(self, _src, player, card)
+                if _alt is not None and (_alt.cmc < cost.cmc or (not player.can_pay(cost) and player.can_pay(_alt))):
+                    cost = _alt
+                    card.__dict__["_alt_grant"] = _src
         # "si controlás un comandante, podés lanzarlo sin pagar su coste de maná"
         if getattr(card, "free_with_commander", False) and any(
                 player.is_commander(pm.card) for pm in player.battlefield):
@@ -4111,6 +4152,21 @@ class Game:
         ft = getattr(card, "flash_tax", None)
         if ft is not None and getattr(self, "_fast_cast", None) is player:
             tax += ft.cmc                # "as though it had flash if you pay {N} more"
+        if getattr(self, "_any_pip_discount", False):
+            # "cost {W}{U}{B}{R}{G} less … reduces only the amount of colored mana" (Morophon)
+            _pips = list(cost.pips)
+            for _src in list(player.battlefield):
+                _f = getattr(_src.card, "spell_pip_discount", None)
+                if _f is None or _src.abilities_off():
+                    continue
+                for _c in (_f(self, _src, player, card) or ()):
+                    if _c in _pips:
+                        _pips.remove(_c)
+            if len(_pips) != len(cost.pips):
+                cost = Cost(generic=cost.generic, pips=tuple(_pips))
+        if card.__dict__.get("_any_mana") and cost.pips:
+            # "mana of any type can be spent to cast that spell" (Gonti): los símbolos de color se pagan con cualquiera
+            cost = Cost(generic=cost.generic + len(cost.pips), pips=())
         if extra or red or tax:
             return Cost(generic=max(0, cost.generic + extra - red + tax), pips=cost.pips)
         return cost
@@ -4387,6 +4443,21 @@ class Game:
         # hechizo. Se suma al genérico y se anota el número de copias.
         card._replicate_copies = 0
         rep = getattr(card, "_replicate_cost", 0) or 0
+        _repc = getattr(card, "replicate_full", None)       # replicate con coste de color
+        if _repc is None and not rep:
+            for _src in list(player.battlefield):
+                _f = getattr(_src.card, "replicate_grant", None)
+                if _f is not None and not _src.abilities_off():
+                    _repc = _f(self, _src, player, card) or _repc
+        if _repc is not None and pay_cost is not None:
+            _k = 0
+            while _k < 10 and player.can_pay(Cost(generic=pay_cost.generic + _repc.generic * (_k + 1),
+                                                  pips=tuple(pay_cost.pips) + tuple(_repc.pips) * (_k + 1))):
+                _k += 1
+            if _k:
+                pay_cost = Cost(generic=pay_cost.generic + _repc.generic * _k,
+                                pips=tuple(pay_cost.pips) + tuple(_repc.pips) * _k)
+                card._replicate_copies = _k
         if rep and pay_cost is not None:
             remaining = player.available_mana() - pay_cost.cmc
             copies = max(0, remaining // rep) if rep else 0
@@ -4395,6 +4466,27 @@ class Game:
                 card._replicate_copies = copies
         # lo girado para convoke/improvise no puede además girarse por maná
         excl = set(convoke_tap)
+        # costes adicionales/opcionales genéricos: `card.opt_cost(game, jugador, hechizo, coste)` del
+        # propio hechizo y `card.spell_opt_cost(game, fuente, jugador, hechizo, coste)` de permanentes
+        # -> None (no se puede lanzar) o (±genérico, pagar()) (Gorex, Chorus, reveal…)
+        _opt_pay = []
+        if pay_cost is not None:
+            _ocs = [(getattr(card, "opt_cost", None), None)] + [
+                (getattr(_s.card, "spell_opt_cost", None), _s) for _s in list(player.battlefield)
+                if not _s.abilities_off()]
+            for _oc, _s in _ocs:
+                if _oc is None:
+                    continue
+                _r = _oc(self, player, card, pay_cost) if _s is None else _oc(self, _s, player, card, pay_cost)
+                if _r is None:
+                    if _s is None:
+                        return False
+                    continue
+                _d, _pf = _r
+                if _d:
+                    pay_cost = Cost(generic=max(0, pay_cost.generic + _d), pips=pay_cost.pips)
+                if _pf is not None:
+                    _opt_pay.append(_pf)
         if not player.can_pay(pay_cost, exclude=excl):
             return False
         # Casualty N / Bargain: sacrificios OPCIONALES (auto: solo fichas o lo de
@@ -4509,6 +4601,11 @@ class Game:
         # maná primero: una fuente girada (p. ej. un elfo) igual puede sacrificarse
         if not player.pay(pay_cost, exclude=excl):
             return False
+        for _pf in _opt_pay:
+            _pf()
+        _ag = card.__dict__.pop("_alt_grant", None)
+        if _ag is not None and getattr(_ag.card, "alt_cost_used", None) is not None:
+            _ag.card.alt_cost_used(self, _ag, player, card)     # "once each turn" / pagar energía
         card._mana_spent = pay_cost.cmc if pay_cost is not None else 0
         card._colors_spent = list(getattr(player, "_last_plan_colors", []) or [])
         # Solar Array: "when you next cast an artifact spell this turn, that spell gains sunburst"
@@ -4675,6 +4772,7 @@ class Game:
         storm_copies += getattr(card, "_replicate_copies", 0) or 0
         storm_copies += 1 if getattr(card, "_casualty_copy", False) else 0
         storm_copies += 1 if getattr(card, "_conspired", False) else 0
+        storm_copies += card.__dict__.pop("_fx_copies", 0) or 0      # "copy this spell for each …"
         self.spells_this_turn += 1
         card._cast_turn = self.turn
         player.spells_cast_turn = getattr(player, "spells_cast_turn", 0) + 1
@@ -4698,6 +4796,14 @@ class Game:
             player._hand_cast_turn = self.turn
         # Buyback: si se pagó el coste adicional de buyback, la carta vuelve a la mano.
         buyback_used = bool(getattr(card, "_buyback_used", False))
+        if getattr(card, "x_spell", False):
+            _xs = getattr(player, "_x_spells", None)
+            player._x_spells = (self.turn, (_xs[1] if _xs and _xs[0] == self.turn else 0) + 1)
+            card._x_nth = player._x_spells[1]          # "your first spell with {X} each turn"
+            for _src in list(player.battlefield):
+                _f = getattr(_src.card, "x_mod", None)
+                if _f is not None and not _src.abilities_off():
+                    cast_x = _f(self, _src, player, card, cast_x)    # "double the value of X"
         card._cast_x = cast_x            # las copias del hechizo conservan su X
 
         def _resolve(g):
@@ -4814,6 +4920,8 @@ class Game:
                     player.exile.append(card)
                     g.rebound.append((player, card))
                     g.log(f"{card.name} se exilia (rebound): se relanza en el próximo mantenimiento")
+                elif card.__dict__.get("_spell_copy"):
+                    pass                         # copia de una carta lanzada: deja de existir
                 # Flashback/escape: al dejar la pila va al exilio (aunque la
                 # resolución ocurra después de una pausa de reacción del humano).
                 elif getattr(card, "_exile_after_cast", False):
@@ -5058,7 +5166,8 @@ class Game:
             self.log(f"{card.name} no puede ser contrarrestado")
             return False
         self.stack.remove(obj)
-        if card is None or card.is_land() or str(getattr(obj, "label", "")).startswith("copy:"):
+        if card is None or card.is_land() or str(getattr(obj, "label", "")).startswith("copy:") \
+                or (hasattr(card, "__dict__") and card.__dict__.get("_spell_copy")):
             return True
         ctrl = obj.controller
         if getattr(card, "_exile_after_cast", False):
@@ -5697,6 +5806,8 @@ class Game:
             _ed = getattr(cz, "spell_discount", None) if getattr(cz, "eminence", False) else None
             if _ed and callable(_ed[1]) and cz is not card and _ed[1](card):
                 total += _ed[0]          # eminence: también desde la zona de mando (The Ur-Sphinx)
+        for _h in player.__dict__.get("cost_red_hooks") or ():
+            total += _h(self, player, card) or 0       # "the next spell you cast this turn costs {N} less"
         for pm in list(player.battlefield) + list(getattr(player, "emblems", ()) or ()):
             disc = getattr(pm.card, "spell_discount", None)
             if not disc:
@@ -5778,6 +5889,8 @@ class Game:
             amt, filt, whose = tx
             if whose == "opponents" and pm.controller is player:
                 continue
+            if callable(amt):
+                amt = amt(self, pm, player, card) or 0     # monto/condición variable (fx_*)
             ok = filt(card) if callable(filt) else (filt == "any"
                   or (filt == "creature" and "creature" in types)
                   or (filt == "noncreature" and "creature" not in types)
@@ -5984,6 +6097,15 @@ class Game:
                 p.exile.append(x)
             if need:
                 self.log(f"{p.name} exilia {need} carta(s) del cementerio (escape)")
+        if gp.get("adventure"):
+            # "you may cast it from your graveyard as an Adventure" (Hildibrand)
+            p.graveyard.remove(card)
+            p.hand.append(card)
+            ok = self.cast_adventure(p, card, targets=targets)
+            if not ok and card in p.hand:
+                p.hand.remove(card)
+                p.graveyard.append(card)
+            return ok
         if m == "embalm":
             if cost is not None:
                 p.pay(cost)
@@ -6085,6 +6207,15 @@ class Game:
             return {"mode": "gy_cast", "cost": card.cost, "after": "graveyard"}   # Emry: "you may cast that card this turn"
         if gp:
             return gp
+        _tg = card.__dict__.get("_gy_play_tmp")
+        if _tg and _tg[0] >= self.turn and _tg[1] is p:
+            return _tg[2]                 # "gains escape until end of turn" / "until the end of your next turn"
+        for _src in list(p.battlefield):
+            _f = getattr(_src.card, "gy_play_grant", None)
+            if _f is not None and not _src.abilities_off():
+                _gp = _f(self, _src, p, card)
+                if _gp:
+                    return _gp            # flashback / escape otorgados (Return the Past, The Master of Keys)
         if {"instant", "sorcery"} & card.types and card.cost is not None and any(
                 getattr(pm.card, "grant_flashback", False) and not pm.abilities_off() for pm in p.battlefield):
             return {"mode": "flashback", "cost": card.cost, "after": "exile"}
@@ -6294,17 +6425,37 @@ class Game:
         self._targeted_triggers(p, tg, spell=False)
         return self._after_stack_push(p, self.stack[-1])
 
-    def cycling_cost(self, p: "Player", card: Card):
-        """Coste de cycling con los ajustes de tus permanentes (`card.cycle_cost_mod(game, fuente,
-        jugador, carta, coste) -> coste`: Fluctuator, Gavi)."""
-        cost = getattr(card, "cycling", None)
+    def special_cost(self, p: "Player", card: Card, kind: str, cost):
+        """Coste de una acción especial/alternativa (`kind`: cycling, plot, foretell, blitz,
+        dash) con los ajustes de tus permanentes: `card.special_cost_mod(game, fuente,
+        jugador, carta, kind, coste) -> coste` (Fluctuator, Gavi, Doc Aurlock, Ranar, Henzie)."""
         if cost is None:
             return None
         for _src in list(p.battlefield):
-            _f = getattr(_src.card, "cycle_cost_mod", None)
+            _f = getattr(_src.card, "special_cost_mod", None)
             if _f is not None and not _src.abilities_off():
-                cost = _f(self, _src, p, card, cost)
+                cost = _f(self, _src, p, card, kind, cost) or cost
         return cost
+
+    def special_cost_paid(self, p: "Player", card: Card, kind: str):
+        for _src in list(p.battlefield):
+            _f = getattr(_src.card, "special_cost_paid", None)
+            if _f is not None and not _src.abilities_off():
+                _f(self, _src, p, card, kind)
+
+    def cycling_cost(self, p: "Player", card: Card):
+        return self.special_cost(p, card, "cycling", getattr(card, "cycling", None))
+
+    def alt_haste_cost(self, p: "Player", card: Card, mode: str):
+        """Coste de dash/blitz: el propio o uno otorgado (`card.blitz_grant(game, fuente,
+        jugador, carta) -> Cost`, Henzie) y sus ajustes."""
+        cost = getattr(card, {"dash": "dash_cost", "blitz": "blitz_cost"}.get(mode, ""), None)
+        if cost is None and mode == "blitz":
+            for _src in list(p.battlefield):
+                _f = getattr(_src.card, "blitz_grant", None)
+                if _f is not None and not _src.abilities_off():
+                    cost = _f(self, _src, p, card) or cost
+        return self.special_cost(p, card, mode, cost)
 
     def cycle_card(self, p: "Player", card: Card) -> bool:
         """Cycling: paga el coste de cycling, descarta esta carta (madness aplica) y
@@ -6313,10 +6464,7 @@ class Game:
         if cost is None or card not in p.hand or not p.can_pay(cost):
             return False
         p.pay(cost)
-        for _src in list(p.battlefield):
-            _f = getattr(_src.card, "cycle_cost_paid", None)
-            if _f is not None and not _src.abilities_off():
-                _f(self, _src, p, card)
+        self.special_cost_paid(p, card, "cycling")
         p.hand.remove(card)
         self.log(f"{p.name} cicla {card.name}")
         _cy = getattr(p, "_cycles", None)
@@ -6337,11 +6485,11 @@ class Game:
         - 'dash': vuelve a la mano al fin del turno.
         - 'blitz': se sacrifica al fin del turno; su muerte roba una carta.
         (Ninjutsu es aparte: Game.ninjutsu, después de declarar bloqueos.)"""
-        attr = {"dash": "dash_cost", "blitz": "blitz_cost"}.get(mode)
-        cost = getattr(card, attr, None) if attr else None
+        cost = self.alt_haste_cost(p, card, mode)
         if cost is None or card not in p.hand or not p.can_pay(cost):
             return False
         p.pay(cost)
+        self.special_cost_paid(p, card, mode)
         p.hand.remove(card)
         self.log(f"{p.name} lanza {card.name} por {mode}")
         perm = self.move_to_battlefield(card, p)
@@ -6396,9 +6544,11 @@ class Game:
         """Predice (foretell) una carta de la mano: paga {2}, la exilia y queda
         jugable después por su coste de foretell."""
         fc = getattr(card, "foretell", None)
-        if fc is None or card not in p.hand or not p.can_pay(Cost(2, ())):
+        _fcost = self.special_cost(p, card, "foretell", Cost(2, ()))
+        if fc is None or card not in p.hand or not p.can_pay(_fcost):
             return False
-        p.pay(Cost(2, ()))
+        p.pay(_fcost)
+        self.special_cost_paid(p, card, "foretell")
         p.hand.remove(card)
         card._play_cost = fc
         p.exile_play.append(card)
@@ -6835,6 +6985,11 @@ class Game:
         """Miracle: si es la primera carta que robás en el turno, podés lanzarla
         por su coste de milagro (humano elige; bots si pueden pagarla)."""
         mc = getattr(card, "miracle_cost", None)
+        if mc is None:
+            for _src in list(p.battlefield):
+                _f = getattr(_src.card, "miracle_grant", None)
+                if _f is not None and not _src.abilities_off():
+                    mc = _f(self, _src, p, card) or mc      # "each enchantment card in your hand has miracle"
         if mc is None or card not in p.hand or not p.can_pay(mc):
             return
 
@@ -6851,10 +7006,11 @@ class Game:
     def plot_card(self, p: "Player", card: Card) -> bool:
         """Plot: pagá el coste de plot y exiliala; en un turno POSTERIOR la podés
         lanzar gratis (a velocidad de conjuro)."""
-        pc = getattr(card, "plot_cost", None)
+        pc = self.special_cost(p, card, "plot", getattr(card, "plot_cost", None))
         if pc is None or card not in p.hand or not p.can_pay(pc):
             return False
         p.pay(pc)
+        self.special_cost_paid(p, card, "plot")
         p.hand.remove(card)
         card._play_cost = Cost(0, ())
         card._plot_turn = self.turn
@@ -7508,14 +7664,40 @@ class Game:
         self.log(f"{p.name} devuelve {back.name} a la mano (web-slinging)")
         return self._cast_with(p, card, wc)
 
+    def gy_abilities_of(self, p: "Player", card: Card) -> list:
+        """Habilidades activables de `card` en el cementerio de `p`, con su coste ya ajustado:
+        las propias (`cost_fn` opcional), las OTORGADAS (`card.gy_ability_grant(game, fuente, p,
+        carta) -> [hab]`: encore, scavenge) y las reducciones (`card.gy_ability_cost_mod(game,
+        fuente, p, carta, hab, coste) -> coste`)."""
+        out = []
+        for ab in tuple(getattr(card, "gy_abilities", ()) or ()):
+            out.append(ab)
+        for _src in list(p.battlefield):
+            _f = getattr(_src.card, "gy_ability_grant", None)
+            if _f is not None and not _src.abilities_off():
+                out.extend(_f(self, _src, p, card) or ())
+        res = []
+        for ab in out:
+            cost = ab.get("cost")
+            if ab.get("cost_fn") is not None:
+                cost = ab["cost_fn"](self, p, card)
+            for _src in list(p.battlefield):
+                _f = getattr(_src.card, "gy_ability_cost_mod", None)
+                if _f is not None and not _src.abilities_off() and cost is not None:
+                    cost = _f(self, _src, p, card, ab, cost) or cost
+            res.append(dict(ab, cost=cost) if cost is not ab.get("cost") else ab)
+        return res
+
     def activate_gy_ability(self, p: "Player", card: Card, index: int = 0) -> bool:
         """Activa una habilidad de una carta EN EL CEMENTERIO (`gy_abilities`)."""
-        abs_ = getattr(card, "gy_abilities", ()) or ()
+        abs_ = self.gy_abilities_of(p, card)
         if card not in p.graveyard or not (0 <= index < len(abs_)):
             return False
         ab = abs_[index]
         cost = ab.get("cost")
         if cost is not None and not p.can_pay(cost):
+            return False
+        if ab.get("sorcery_speed") and (self.stack or self.ap() is not p):
             return False
         if cost is not None:
             p.pay(cost)
