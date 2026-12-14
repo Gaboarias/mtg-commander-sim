@@ -9068,6 +9068,8 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
             who = min(opps, key=lambda o: o.life)
         if _df and _dn:
             ctrl.draw(_dn, game)
+        if _gy and not _fs:                   # Enhanced Surveillance: "look at an additional two cards"
+            _n += sum(getattr(pm.card, "surveil_extra", 0) or 0 for pm in ctrl.battlefield if not pm.abilities_off())
         looked = []
         for _ in range(_n):
             if who.library:
@@ -9091,7 +9093,7 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
             if (not _df) and _dn:
                 ctrl.draw(_dn, game)
             if not _fs:                           # "whenever you scry / surveil"
-                game.emit(kind, player=ctrl)
+                game.emit(kind, player=ctrl, looked=len(looked))
 
         def _apply(choice):
             c = looked[st["i"]]

@@ -1371,3 +1371,1323 @@ def _bonecrusher(card, data, text, m):
         if caster is not None and not caster.lost:
             g.deal_damage(perm, caster, 2)
     _add_trig(card, "becomes_target_spell", _bt)
+
+
+# --------------------------------------------------------------------------- #
+# B (cont.) – C
+# --------------------------------------------------------------------------- #
+
+@line("when this creature enters, each player may discard a card. each player who discarded a card this way may "
+      "search their library for a basic land card, reveal it, put it into their hand, then shuffle.")
+def _borderland(card, data, text, m):
+    def _etb(g, ctrl, perm):
+        search = _cdb()._search_library_effect(lambda c: c.is_land() and "basic" in c.supertypes,
+                                               label="una tierra básica")
+        order = [ctrl] + [o for o in g.opponents(ctrl)]
+        for pl in [p for p in order if not p.lost and p.hand]:
+            if _human(g, pl):
+                def _pick(c, _pl=pl):
+                    if c in _pl.hand:
+                        _pl.hand.remove(c)
+                        g.discard_card(_pl, c)
+                        _may(g, _pl, "¿Buscar una tierra básica y ponerla en tu mano?", lambda: search(g, _pl))
+                _cdb()._route_choice(g, pl, lambda _pl=pl: _cdb()._human_target_choice(
+                    g, _pl, "etb_target", f"{perm.name}: ¿descartás una carta para buscar una tierra básica?",
+                    [(c.name, c) for c in _pl.hand], _pick, allow_none=True), lambda: None)
+                continue
+            lands = sum(1 for x in pl.battlefield if x.card.is_land())
+            if lands >= 7 or not any(c.is_land() and "basic" in c.supertypes for c in pl.library):
+                continue
+            worst = max(pl.hand, key=lambda c: (_cmc(c) - lands if not c.is_land() else -99))
+            if not worst.is_land() and _cmc(worst) > lands + 2:
+                pl.hand.remove(worst)
+                g.discard_card(pl, worst)
+                search(g, pl)
+    _chain(card, "on_etb", _etb)
+
+
+@line("choose a color. white creatures you control gain protection from the chosen color until end of turn.")
+def _brave_elements(card, data, text, m):
+    def _res(g, ctrl, targets):
+        def _col(c):
+            for pm in ctrl.creatures():
+                if "W" in _obj_colors(pm.card):
+                    _give_temp_prot(g, pm, _COLOR_NAME[c])
+            g.log(f"{card.name}: tus criaturas blancas ganan protección contra el {_cdb()._COLOR_ES[c].lower()}")
+        _choose_color(g, ctrl, f"{card.name}: elegí un color", _col)
+    card.on_cast_resolve = _res
+
+
+@line("each creature you control can block an additional creature each combat.")
+def _brave_sands(card, data, text, m):
+    card.grant_extra_blocks = 1
+
+
+@line("when enchanted creature deals combat damage to a player, sacrifice it and attach this aura to a creature you "
+      "control. if you do, untap all creatures you control and after this phase, there is an additional combat phase.")
+def _breath_fury(card, data, text, m):
+    def _cd(g, aura, host=None, **kw):
+        ctrl = aura.controller
+        host = host or getattr(aura, "enchanting", None)
+        if host is None or not _live(host):
+            return
+        g.to_graveyard(host, "sacrificio (Breath of Fury)")
+        cands = sorted([c for c in ctrl.creatures() if c is not host], key=lambda c: -c.power)
+
+        def _att(c):
+            if not _live(aura) or not _live(c):
+                return
+            aura.enchanting = c
+            g.log(f"{aura.name} se anexa a {c.name}")
+            for pm in ctrl.creatures():
+                pm.tapped = False
+            g.extra_combats += 1
+            g.log(f"{aura.name}: se enderezan tus criaturas y hay una fase de combate adicional")
+        if not _live(aura):
+            return
+        _cdb()._choose_tgt(g, ctrl, cands, f"{aura.name}: ¿a qué criatura la anexás?", _att)
+    card.host_cdmg = True
+    _add_trig(card, "combat_damage_to_player", _cd)
+
+
+@line("you may cast spirit spells as though they had flash.")
+def _breath_sleepless(card, data, text, m):
+    card.grant_flash = lambda g, src, pl, c: "spirit" in {x.lower() for x in getattr(c, "subtypes", ())} \
+        or bool(getattr(c, "changeling", False))
+
+
+@line("each creature you control that's a food or a golem gets +2/+2 and has trample.")
+def _brenard(card, data, text, m):
+    def _fg(pm):
+        return pm.is_creature() and (pm.has_subtype("food") or pm.has_subtype("golem"))
+    _add_static(card, lambda src, tgt: (2, 2) if tgt.controller is src.controller and _fg(tgt) else (0, 0))
+    _kind_grant(card, {"trample"}, _fg)
+
+
+@line("when this creature is turned face up, each opponent skips their next untap step.")
+def _brine(card, data, text, m):
+    def _up(g, perm, subject=None, **kw):
+        if subject is not perm:
+            return
+        for o in g.opponents(perm.controller):
+            o._skip_untap = o.__dict__.get("_skip_untap", 0) + 1
+        g.log(f"{perm.name}: cada rival salta su próximo paso de enderezar")
+    _add_trig(card, "turned_face_up", _up)
+
+
+def _cdmg_groups(perm, hits, pred=None):
+    """Del resumen de un paso de daño de combate: {jugador: daño total} hecho por
+    criaturas del controlador de `perm` que cumplen `pred`."""
+    out = {}
+    for src, tgt, n in hits:
+        if isinstance(tgt, Player) and isinstance(src, Permanent) and src.controller is perm.controller \
+                and (pred is None or pred(src)):
+            out[tgt] = out.get(tgt, 0) + n
+    return out
+
+
+@line("whenever one or more dragons you control deal combat damage to a player, you may put a permanent card with "
+      "mana value less than or equal to that damage from your hand onto the battlefield.")
+def _broodcaller(card, data, text, m):
+    def _cdd(g, perm, hits=(), **kw):
+        ctrl = perm.controller
+        for pl, n in _cdmg_groups(perm, hits, lambda s: s.has_subtype("dragon")).items():
+            pool = sorted([c for c in ctrl.hand if _is_perm_card(c) and _cmc(c) <= n], key=lambda c: -_cmc(c))
+
+            def _put(c):
+                if c in ctrl.hand:
+                    ctrl.hand.remove(c)
+                    g.move_to_battlefield(c, ctrl)
+                    g.log(f"{perm.name}: {ctrl.name} pone {c.name} en el campo")
+            _cdb()._b31_pick_card(g, ctrl, pool, f"{perm.name}: ¿qué permanente (VM ≤ {n}) ponés en el campo?", _put)
+    _add_trig(card, "combat_damage_done", _cdd)
+
+
+@pattern(r"encore ((?:\{[^}]+\})+)")
+def _encore(card, data, text, m):
+    cost = parse_cost(_cdb().mana_cost_to_str(m.group(1)))
+
+    def _eff_(g, ctrl, c):
+        for o in [x for x in g.opponents(ctrl) if not x.lost]:
+            tok = g.move_to_battlefield(_copy.deepcopy(getattr(c, "_real", None) or c), ctrl, is_token=True)
+            if tok is None:
+                continue
+            tok.temp_keywords.add("haste")
+            tok.must_attack = True
+            tok._forced_def = (g.turn, o)
+            g.delayed_end.append(lambda gg, _t=tok: gg.to_graveyard(_t, "encore") if _live(_t) else None)
+        g.log(f"{ctrl.name}: encore de {c.name}")
+    card.gy_abilities = tuple(getattr(card, "gy_abilities", ()) or ()) + (
+        {"cost": cost, "label": "Encore", "effect": _eff_, "exile_self": True, "sorcery_speed": True},)
+
+
+@line("whenever you get one or more {e} during your turn, creatures you control get +1/+1 until end of turn.")
+def _brotherhood_scribe(card, data, text, m):
+    def _en(g, perm, player=None, **kw):
+        ctrl = perm.controller
+        if player is not ctrl or not _ctrl_turn(g, ctrl):
+            return
+        for pm in ctrl.creatures():
+            _pump(pm, 1, 1)
+        g.log(f"{perm.name}: tus criaturas reciben +1/+1")
+    _add_trig(card, "energy_gained", _en)
+
+
+def _animate_eot(g, pm, p, t, kws=(), subs=(), keep_types=True):
+    pm._temp_base = (g.turn, (p, t))
+    pm.temp_creature = True
+    pm.temp_keywords |= set(kws)
+    pm.temp_subtypes |= set(subs)
+
+
+@line("whenever this enchantment or another enchantment you control enters, until end of turn, this enchantment "
+      "becomes a legendary 6/6 nightmare god creature with menace and deathtouch. it's still an enchantment.")
+def _cacophony(card, data, text, m):
+    def _etb(g, perm, subject=None, **kw):
+        if subject is None or subject.controller is not perm.controller or "enchantment" not in subject.card.types:
+            return
+        _animate_eot(g, perm, 6, 6, ("menace", "deathtouch"), ("Nightmare", "God"))
+        g.log(f"{perm.name} se vuelve una criatura 6/6 hasta el fin del turno")
+    _add_trig(card, "etb", _etb)
+
+
+@line("at the beginning of your upkeep, choose target nonland permanent you control and up to two target nonland "
+      "permanents you don't control. destroy one of them at random.")
+def _capricious_efreet(card, data, text, m):
+    def _upk(g, perm, player=None, **kw):
+        ctrl = perm.controller
+        if player not in (None, ctrl):
+            return
+        mine = sorted([pm for pm in ctrl.battlefield if not pm.card.is_land() and g.can_target(ctrl, pm)],
+                      key=lambda pm: (pm is not perm, _cmc(pm), pm.is_token is False))
+        theirs = sorted([pm for o in g.opponents(ctrl) for pm in o.battlefield
+                         if not pm.card.is_land() and g.can_target(ctrl, pm)], key=lambda pm: -_cmc(pm))
+        if not mine:
+            return
+        chosen = []
+
+        def _fin():
+            if chosen:
+                v = g.rng.choice(chosen)
+                g.log(f"{perm.name}: se destruye {v.name} (al azar)")
+                g.destroy(v, perm.name)
+
+        def _own(pm):
+            chosen.append(pm)
+            if _human(g, ctrl):
+                def _step(k):
+                    live = [x for x in theirs if x not in chosen and _live(x)]
+                    if k <= 0 or not live:
+                        _fin()
+                        return
+                    _cdb()._human_target_choice(g, ctrl, "etb_target", f"{perm.name}: permanente rival ({3 - k}/2)",
+                                                [(_cdb()._tgt_label(g, x), x) for x in live],
+                                                lambda x: (chosen.append(x), _step(k - 1)), allow_none=True,
+                                                on_none=_fin)
+                _step(2)
+            else:
+                chosen.extend(theirs[:2])
+                _fin()
+        # bot: su permanente no-tierra más barato (nunca Efreet si hay otro) + los dos mejores rivales
+        if _human(g, ctrl):
+            _cdb()._route_choice(g, ctrl, lambda: _cdb()._human_target_choice(
+                g, ctrl, "etb_target", f"{perm.name}: elegí un permanente no tierra tuyo",
+                [(_cdb()._tgt_label(g, x), x) for x in mine], _own), lambda: _own(mine[0]))
+        else:
+            _own(mine[0])
+    _add_trig(card, "upkeep", _upk)
+
+
+@line("whenever a creature you control becomes tapped during your turn, if it's the first time that creature has "
+      "become tapped this turn, untap it.")
+def _captain_america(card, data, text, m):
+    def _tap(g, perm, subject=None, player=None, **kw):
+        ctrl = perm.controller
+        if subject is None or subject.controller is not ctrl or not subject.is_creature() or not _ctrl_turn(g, ctrl):
+            return
+        if getattr(subject, "_first_tap_turn", None) == g.turn:
+            return
+        subject._first_tap_turn = g.turn
+        if subject.tapped:
+            subject.tapped = False
+            g.log(f"{perm.name}: {subject.name} se endereza")
+
+    def _tapped_now(g, perm, subject=None, **kw):
+        _tap(g, perm, subject=subject, **kw)
+    _add_trig(card, "perm_tapped", _tapped_now)
+
+
+@line("cosmic awareness — as long as an opponent has cast a spell this turn, you may cast spells as though they had "
+      "flash.")
+def _marvell(card, data, text, m):
+    card.grant_flash = lambda g, src, pl, c: any(getattr(o, "spells_cast_turn", 0) > 0 for o in g.opponents(pl))
+
+
+@line("at the beginning of each of your main phases, if you haven't added mana with this ability this turn, you may "
+      "add x mana of any one color, where x is the number of islands target opponent controls.")
+def _carpet(card, data, text, m):
+    def _main(g, perm, player=None, **kw):
+        ctrl = perm.controller
+        if player not in (None, ctrl) or getattr(perm, "_carpet_turn", None) == g.turn:
+            return
+        opps = [o for o in g.opponents(ctrl) if not o.lost and not o.has_hexproof()]
+        if not opps:
+            return
+
+        def _go(o):
+            x = sum(1 for pm in o.battlefield if pm.card.is_land() and pm.has_subtype("island"))
+            if x <= 0:
+                return
+            perm._carpet_turn = g.turn
+            ctrl.mana_pool += x
+            g.log(f"{perm.name}: {ctrl.name} agrega {x} maná ({o.name} controla {x} Islas)")
+        _cdb()._pick_player(g, ctrl, _go, include_self=False,
+                            bot=lambda cands: max(cands, key=lambda o: sum(
+                                1 for pm in o.battlefield if pm.card.is_land() and pm.has_subtype("island"))))
+    _add_trig(card, "main1", _main)
+    _add_trig(card, "main2", _main)
+
+
+@line("whenever you attack with one or more elves, scry 1.")
+def _celeborn_scry(card, data, text, m):
+    def _att(g, perm, player=None, **kw):
+        ctrl = perm.controller
+        if player not in (None, ctrl):
+            return
+        if any(a.controller is ctrl and a.has_subtype("elf") for a in (getattr(g, "_last_declared", None) or ())):
+            _scry(g, ctrl, 1)
+    _add_trig(card, "you_attack", _att)
+
+
+@line("whenever you scry, ~ gets +1/+1 until end of turn for each card looked at while scrying this way.")
+def _celeborn_pump(card, data, text, m):
+    def _sc(g, perm, player=None, looked=0, **kw):
+        if player is perm.controller and looked:
+            _pump(perm, looked, looked)
+            g.log(f"{perm.name} recibe +{looked}/+{looked}")
+    _add_trig(card, "scry", _sc)
+
+
+@line("each creature you control with power 4 or greater can't be blocked by more than one creature.")
+def _challenger_troll(card, data, text, m):
+    card.grant_max_blockers = (1, lambda pm: pm.is_creature() and pm.power >= 4)
+
+
+@line("full party — whenever you attack with eight or more creatures, those creatures get +4/+4 until end of turn.")
+def _champions_full(card, data, text, m):
+    def _att(g, perm, player=None, **kw):
+        ctrl = perm.controller
+        if player not in (None, ctrl):
+            return
+        decl = [a for a in (getattr(g, "_last_declared", None) or ()) if a.controller is ctrl and _live(a)]
+        if len(decl) >= 8:
+            for a in decl:
+                _pump(a, 4, 4)
+            g.log(f"{perm.name}: los {len(decl)} atacantes reciben +4/+4")
+    _add_trig(card, "you_attack", _att)
+
+
+@line("−x: ~ deals x damage to each creature.")
+def _chandra_flamecaller(card, data, text, m):
+    def _eff_(g, ctrl, perm):
+        x = getattr(g, "_loyalty_x", 0) or 0
+        if x <= 0:
+            return
+        for pm in [c for pl in g.players for c in pl.battlefield if c.is_creature()]:
+            g.deal_damage(perm, pm, x)
+        g.log(f"{perm.name} hace {x} de daño a cada criatura")
+
+    def _bot_x(g, perm):
+        loy = perm.counters.get("loyalty", 0)
+        best, best_v = 0, 0
+        for x in range(1, loy + 1):
+            v = sum((_cmc(c) + 1) * (1 if c.controller is not perm.controller else -1)
+                    for pl in g.players for c in pl.creatures() if c.toughness - c.damage <= x)
+            v -= 2 if x == loy else 0
+            if v > best_v:
+                best, best_v = x, v
+        return best
+    _eff_._minus_x = _bot_x
+    card.loyalty_abilities = tuple(card.loyalty_abilities or ()) + ((0, _eff_),)
+    card.loyalty_texts = tuple(card.loyalty_texts or ()) + ("−X: deals X damage to each creature.",)
+
+
+@pattern(r"replicate ((?:\{[^}]+\})+)")
+def _replicate_mana(card, data, text, m):
+    syms = re.findall(r"\{([^}]+)\}", m.group(1))
+    n = sum(int(x) if x.isdigit() else 1 for x in syms)
+    if n > 0 and not getattr(card, "_replicate_cost", 0):
+        card._replicate_cost = n
+
+
+@pattern(r"replicate—tap an untapped ([a-z]+) you control\.?")
+def _replicate_tap(card, data, text, m):
+    sub = m.group(1)
+    card._replicate_tap = lambda pm, _s=sub: pm.is_creature() and pm.has_subtype(_s)
+
+
+def _return_dead_to_bf(g, dead, new_ctrl):
+    """Devuelve la carta de la criatura que murió (si sigue en un cementerio) al campo."""
+    real = getattr(dead.card, "_real", None) or dead.card
+    if getattr(dead, "is_token", False):
+        return None
+    for pl in g.players:
+        if real in pl.graveyard:
+            pl.graveyard.remove(real)
+            return g.move_to_battlefield(real, new_ctrl)
+    return None
+
+
+@line("when enchanted creature dies, return it to the battlefield under your control.")
+def _changing_loyalty(card, data, text, m):
+    def _dies(g, aura, subject=None, **kw):
+        h = subject or getattr(g, "_trigger_subject", None)
+        if h is not None:
+            pm = _return_dead_to_bf(g, h, aura.controller)
+            if pm is not None:
+                g.log(f"{aura.name}: {pm.name} vuelve al campo bajo el control de {aura.controller.name}")
+    _add_trig(card, "enchanted_dies", _dies)
+
+
+def _destroy_one_random_each_opp(g, ctrl, src):
+    """'For each opponent, choose a nonland permanent that player controls. Destroy one
+    of them chosen at random.'"""
+    chosen = []
+    opps = [o for o in g.opponents(ctrl) if not o.lost]
+
+    def _fin():
+        if chosen:
+            v = g.rng.choice(chosen)
+            g.log(f"{src.name}: se destruye {v.name} (al azar)")
+            g.destroy(v, src.name)
+
+    def _step(i):
+        if i >= len(opps):
+            _fin()
+            return
+        pool = sorted([pm for pm in opps[i].battlefield if not pm.card.is_land()], key=lambda pm: -_cmc(pm))
+        if not pool:
+            _step(i + 1)
+            return
+        if _human(g, ctrl):
+            _cdb()._human_target_choice(g, ctrl, "etb_target", f"{src.name}: elegí un permanente de {opps[i].name}",
+                                        [(_cdb()._tgt_label(g, x), x) for x in pool],
+                                        lambda x: (chosen.append(x), _step(i + 1)))
+        else:
+            chosen.append(pool[0])
+            _step(i + 1)
+    if _human(g, ctrl):
+        _cdb()._route_choice(g, ctrl, lambda: _step(0), lambda: None)
+    else:
+        _step(0)
+
+
+@line("battle cannon — when this creature enters or dies, for each opponent, choose a nonland permanent that player "
+      "controls. destroy one of them chosen at random.")
+def _chaos_defiler(card, data, text, m):
+    _chain(card, "on_etb", lambda g, c, p: _destroy_one_random_each_opp(g, c, p))
+    _chain(card, "on_death", lambda g, c, p: _destroy_one_random_each_opp(g, c, p))
+
+
+def _exchange_control(g, a, b):
+    if not (_live(a) and _live(b)) or a.controller is b.controller:
+        return
+    pa, pb = a.controller, b.controller
+    _steal(g, pb, a)
+    _steal(g, pa, b)
+
+
+@line("when this creature is turned face up, you may exchange control of target creature you control and target "
+      "creature an opponent controls.")
+def _chromeshell(card, data, text, m):
+    def _up(g, perm, subject=None, **kw):
+        if subject is not perm:
+            return
+        ctrl = perm.controller
+        mine = sorted([c for c in ctrl.creatures() if g.can_target(ctrl, c)], key=lambda c: c.power + c.toughness)
+        theirs = sorted([c for o in g.opponents(ctrl) for c in o.creatures() if g.can_target(ctrl, c)],
+                        key=lambda c: -(c.power + c.toughness))
+        if not mine or not theirs:
+            return
+        if _human(g, ctrl):
+            def _pick_mine(a):
+                _cdb()._human_target_choice(g, ctrl, "etb_target", f"{perm.name}: criatura rival",
+                                            [(_cdb()._tgt_label(g, x), x) for x in theirs],
+                                            lambda b: _exchange_control(g, a, b))
+            _cdb()._route_choice(g, ctrl, lambda: _cdb()._human_target_choice(
+                g, ctrl, "etb_target", f"{perm.name}: ¿intercambiar el control? Elegí tu criatura",
+                [(_cdb()._tgt_label(g, x), x) for x in mine], _pick_mine, allow_none=True), lambda: None)
+            return
+        a, b = mine[0], theirs[0]
+        if b.power + b.toughness > a.power + a.toughness:
+            _exchange_control(g, a, b)
+    _add_trig(card, "turned_face_up", _up)
+
+
+@line("whenever this land becomes tapped, it deals 1 damage to you.")
+def _city_brass(card, data, text, m):
+    def _t(g, perm, **kw):
+        g.deal_damage(perm, perm.controller, 1)
+    _add_trig(card, "becomes_tapped", _t)
+
+
+@line("impossible girl — if ~ is your commander, choose a color before the game begins. ~ is the chosen color.")
+def _clara_color(card, data, text, m):
+    def _etb(g, ctrl, perm):
+        c = perm.card
+        if not ctrl.is_commander(c) or getattr(c, "_clara_color", None):
+            return
+
+        def _set(col):
+            c._clara_color = col
+            c.colors = {col}
+            g.log(f"{c.name} es de color {_cdb()._COLOR_ES[col].lower()}")
+        cnt = {k: 0 for k in "WUBRG"}
+        for x in list(ctrl.library) + list(ctrl.hand):
+            for col in _obj_colors(x):
+                if col in cnt:
+                    cnt[col] += 1
+        if _human(g, ctrl):
+            _cdb()._human_pick_color(g, ctrl, f"{c.name}: elegí su color", _set)
+        else:
+            _set(max("WUBRG", key=lambda k: cnt[k]))
+    _chain(card, "on_etb", _etb)
+    card.clara_choose_color = True
+
+
+@line("if a triggered ability of a doctor you control triggers, that ability triggers an additional time.")
+def _clara_doctor(card, data, text, m):
+    card.trig_double = lambda g, src, perm, event, kw: perm.controller is src.controller and perm.has_subtype("doctor")
+
+
+@line("{6}, roll a d8: monstrosity x, where x is the result.")
+def _clay_golem(card, data, text, m):
+    def _eff_(g, ctrl, perm, targets):
+        x = _roll(g, ctrl, 8)
+        g.log(f"{perm.name}: sale {x} en el d8")
+        if getattr(perm, "monstrous", False):
+            return
+        g.add_counters(perm, "+1/+1", x)
+        perm.monstrous = True
+        g._push_self_trigger(perm, "monstrous", "se vuelve monstruosa", amount=x)
+    card.activated_abilities = tuple(ab for ab in (card.activated_abilities or ())
+                                     if "monstrosity" not in str(ab.get("label", "")).lower())
+    _add_ability(card, {"cost": parse_cost("6"), "tap": False, "label": "Tirá un d8: monstruosidad X",
+                        "effect": _eff_, "target_spec": None, "target_count": 1})
+
+
+def _sliver_grant(card, ab_text):
+    abs_ = tuple(_cdb()._parse_activated(ab_text, "~"))
+    grants = list(getattr(card, "static_grants", None) or [])
+    grants.append((lambda src, pm: pm.has_subtype("sliver"), abs_, ()))
+    card.static_grants = grants
+
+
+@line('all slivers have "{2}: regenerate this permanent."')
+def _clot_sliver(card, data, text, m):
+    _sliver_grant(card, "{2}: Regenerate this permanent.")
+
+
+@line('all slivers have "{t}: regenerate target sliver."')
+def _crypt_sliver(card, data, text, m):
+    def _eff_(g, ctrl, perm, targets):
+        cands = sorted([pm for pl in g.players for pm in pl.battlefield if pm.has_subtype("sliver")
+                        and g.can_target(ctrl, pm)],
+                       key=lambda pm: (pm.controller is not ctrl, -(pm.damage - pm.toughness), -pm.power))
+
+        def _reg(pm):
+            pm.regen_shields = getattr(pm, "regen_shields", 0) + 1
+            g.log(f"{perm.name}: escudo de regeneración para {pm.name}")
+        _cdb()._choose_tgt(g, ctrl, cands, f"{perm.name}: regenerá un Sliver", _reg)
+    ab = {"cost": Cost(0, ()), "tap": True, "label": "Regenerá un Sliver objetivo", "effect": _eff_,
+          "target_spec": None, "target_count": 1}
+    grants = list(getattr(card, "static_grants", None) or [])
+    grants.append((lambda src, pm: pm.has_subtype("sliver"), (ab,), ()))
+    card.static_grants = grants
+
+
+@line("all slivers have shroud.")
+def _crystalline_sliver(card, data, text, m):
+    _kind_grant(card, {"shroud"}, lambda pm: pm.has_subtype("sliver"), scope="all")
+
+
+@line("when this enchantment enters, it becomes an aura with enchant creature. manifest the top card of your library "
+      "and attach this enchantment to it.")
+def _manifest_aura(card, data, text, m):
+    def _etb(g, ctrl, perm):
+        perm.card.subtypes = set(perm.card.subtypes) | {"Aura"}
+        perm.card._fx_became_aura = True
+        mf = g.manifest(ctrl, 1)
+        host = mf[0] if mf else None
+        if host is not None and _live(host):
+            perm.enchanting = host
+            g.log(f"{perm.name} se vuelve un Aura y se anexa a la criatura manifestada")
+
+    def _leave(g, ctrl, perm):
+        if getattr(perm.card, "_fx_became_aura", False):
+            perm.card.subtypes = set(perm.card.subtypes) - {"Aura"}
+            perm.card._fx_became_aura = False
+    _chain(card, "on_etb", _etb)
+    _chain(card, "on_leave", _leave)
+
+
+@pattern(r"enchanted creature has (flying|hexproof|lifelink|trample|vigilance|haste|deathtouch|menace|reach|first strike)"
+         r"(?:,? and (flying|hexproof|lifelink|trample|vigilance|haste|deathtouch|menace|reach|first strike))?\.")
+def _enchanted_has(card, data, text, m):
+    kws = {k.replace(" ", "_") for k in m.groups() if k}
+    card.aura_keywords = set(getattr(card, "aura_keywords", set()) or set()) | kws
+
+
+@line("join forces — starting with you, each player may pay any amount of mana. each player searches their library "
+      "for up to x basic land cards, where x is the total amount of mana paid this way, puts them onto the "
+      "battlefield tapped, then shuffles.")
+def _collective_voyage(card, data, text, m):
+    def _res(g, ctrl, targets):
+        order = [ctrl] + [o for o in g.opponents(ctrl) if not o.lost]
+        paid = {"x": 0}
+
+        def _fin():
+            x = paid["x"]
+            g.log(f"{card.name}: se pagó {x} en total")
+            for pl in order:
+                n = 0
+                for c in list(pl.library):
+                    if n >= x:
+                        break
+                    if c.is_land() and "basic" in c.supertypes:
+                        pl.library.remove(c)
+                        pm = g.move_to_battlefield(c, pl)
+                        if pm is not None:
+                            pm.tapped = True
+                        n += 1
+                g.rng.shuffle(pl.library)
+                if n:
+                    g.log(f"{pl.name} busca {n} tierra(s) básica(s)")
+
+        def _step(i):
+            if i >= len(order):
+                _fin()
+                return
+            pl = order[i]
+            avail = pl.available_mana()
+
+            def _pay(k, _pl=pl):
+                if k and _pl.pay(Cost(k, ())):
+                    paid["x"] += k
+                _step(i + 1)
+            if _human(g, pl):
+                _cdb()._human_target_choice(g, pl, "amount", f"{card.name}: ¿cuánto maná pagás?",
+                                            [(str(k), k) for k in range(0, avail + 1)], _pay)
+            else:
+                _pay(avail)
+        if any(_human(g, p) for p in order):
+            hu = next(p for p in order if _human(g, p))
+            _cdb()._route_choice(g, hu, lambda: _step(0), lambda: _step(0))
+        else:
+            _step(0)
+    card.on_cast_resolve = _res
+
+
+@line("if this creature hasn't been exerted this turn, you may exert it as it attacks. when you do, untap all other "
+      "creatures you control and after this phase, there is an additional combat phase.")
+def _combat_celebrant(card, data, text, m):
+    def _ex(g, ctrl, perm):
+        for pm in ctrl.creatures():
+            if pm is not perm:
+                pm.tapped = False
+        g.extra_combats += 1
+        g.log(f"{perm.name}: se enderezan tus otras criaturas y hay una fase de combate adicional")
+    card.exert_effect = _ex
+
+
+@line("put target spell or nonland permanent into its owner's library second from the top.")
+def _commit(card, data, text, m):
+    def _res(g, ctrl, targets):
+        tg = next((t for t in (targets or ()) if isinstance(t, Permanent) or hasattr(t, "resolve")), None)
+        if tg is None:
+            spells = [o for o in g.stack if str(getattr(o, "label", "")).startswith("spell:")
+                      and o.controller is not ctrl and getattr(o, "source", None) is not card]
+            if spells:
+                tg = spells[-1]
+            else:
+                pool = sorted([pm for o in g.opponents(ctrl) for pm in o.battlefield
+                               if not pm.card.is_land() and g.can_target(ctrl, pm)], key=lambda pm: -_cmc(pm))
+                if _human(g, ctrl) and pool:
+                    _cdb()._route_choice(g, ctrl, lambda: _cdb()._human_target_choice(
+                        g, ctrl, "etb_target", f"{card.name}: elegí un permanente no tierra",
+                        [(_cdb()._tgt_label(g, x), x) for x in pool], lambda x: _leave_to_library(g, x, "top", 2)),
+                        lambda: None)
+                    return
+                tg = pool[0] if pool else None
+        if isinstance(tg, Permanent):
+            _leave_to_library(g, tg, "top", 2)
+        elif tg is not None and tg in g.stack:
+            g.stack.remove(tg)
+            c = getattr(tg, "source", None)
+            owner = g.owner_of(c) or tg.controller
+            if c is not None and hasattr(c, "types") and not str(tg.label).startswith("copy:"):
+                _card_to_library(owner, getattr(c, "_real", None) or c, "top", 2)
+            g.log(f"{card.name}: {getattr(c, 'name', 'el hechizo')} va a la biblioteca (2ª desde arriba)")
+    card.on_cast_resolve = _res
+
+
+@line("constellation — whenever an enchantment you control enters, you may put a land card from your hand onto the "
+      "battlefield tapped. if you control six or more enchantments, instead you may put a creature or land card from "
+      "your hand onto the battlefield tapped.")
+def _composer(card, data, text, m):
+    def _etb(g, perm, subject=None, **kw):
+        ctrl = perm.controller
+        if subject is None or subject.controller is not ctrl or "enchantment" not in subject.card.types:
+            return
+        six = sum(1 for pm in ctrl.battlefield if "enchantment" in pm.card.types) >= 6
+        pool = sorted([c for c in ctrl.hand if c.is_land() or (six and c.is_creature())],
+                      key=lambda c: (c.is_creature(), _cmc(c)), reverse=True)
+
+        def _put(c):
+            if c in ctrl.hand:
+                ctrl.hand.remove(c)
+                pm = g.move_to_battlefield(c, ctrl)
+                if pm is not None:
+                    pm.tapped = True
+                g.log(f"{perm.name}: {ctrl.name} pone {c.name} en el campo girada")
+        _cdb()._b31_pick_card(g, ctrl, pool, f"{perm.name}: ¿qué carta ponés en el campo girada?", _put)
+    _add_trig(card, "etb", _etb)
+
+
+def _backup_effect(n):
+    def _etb(g, ctrl, perm):
+        card = perm.card
+        cands = sorted([c for c in ctrl.creatures() if g.can_target(ctrl, c)],
+                       key=lambda c: (c is perm, not c.summoning_sick or c.has("haste"), c.power), reverse=False)
+        # bot: otra criatura que pueda atacar este turno (gana las habilidades); si no, ella misma
+        ready = [c for c in cands if c is not perm and (not c.summoning_sick or c.has("haste"))]
+        order = sorted(ready, key=lambda c: -c.power) + [perm] + [c for c in cands if c not in ready and c is not perm]
+
+        def _do(t):
+            if not _live(t):
+                return
+            g.add_counters(t, "+1/+1", n)
+            g.log(f"Backup {n}: {t.name} recibe {n} contador(es) +1/+1")
+            if t is perm:
+                return
+            kws = {k for k in card.keywords if k not in ("backup",)}
+            t.temp_keywords |= kws
+            cd = (card.triggers or {}).get("combat_damage_to_player")
+            if cd is not None:
+                t._cdmg_this_turn = list(getattr(t, "_cdmg_this_turn", None) or []) + [
+                    (g.turn, ctrl, (lambda gg, src, tgt, amt, _cd=cd: gg._run_trigger(
+                        _cd, src, {"defender": tgt, "amount": amt})))]
+            at = (card.triggers or {}).get("attacks")
+            if at is not None:
+                def _ta(gg, attacker=None, defender=None, _t=t, _at=at, **kw):
+                    if attacker is _t:
+                        gg._run_trigger(_at, _t, {"defender": defender}, subject=_t)
+                g.add_temp_trigger("tmp_attack", _ta, ctrl, until="eot", label=f"backup {card.name}")
+        _cdb()._choose_tgt(g, ctrl, order, f"Backup {n}: elegí una criatura", _do)
+    return _etb
+
+
+@pattern(r"backup (\d+)((?:, backup \d+)*)")
+def _backup(card, data, text, m):
+    ns = [int(m.group(1))] + [int(x) for x in re.findall(r"backup (\d+)", m.group(2) or "")]
+    for n in ns:
+        _chain(card, "on_etb", _backup_effect(n))
+
+
+@line("as long as the top card of your library is a goblin card, this creature has all activated abilities of that "
+      "card.")
+def _snoop(card, data, text, m):
+    def _abs(src, pm):
+        lib = src.controller.library
+        top = lib[-1] if lib else None
+        if top is None or "goblin" not in {s.lower() for s in getattr(top, "subtypes", ())}:
+            return ()
+        return tuple(top.activated_abilities or ())
+    grants = list(getattr(card, "static_grants", None) or [])
+    grants.append((lambda src, pm: pm is src, _abs, ()))
+    card.static_grants = grants
+
+
+@line("whenever one or more creatures you control deal combat damage to one or more players, proliferate.")
+def _contaminant(card, data, text, m):
+    def _cdd(g, perm, hits=(), **kw):
+        if _cdmg_groups(perm, hits):
+            _cdb()._proliferate(g, perm.controller)
+    _add_trig(card, "combat_damage_done", _cdd)
+
+
+@line("whenever this creature attacks, each player chooses a card name. then each player reveals the top card of their "
+      "library. if the card a player revealed has the name they chose, that player puts it into their hand. if it "
+      "doesn't, that player puts it on the bottom of their library.")
+def _conundrum(card, data, text, m):
+    def _att(g, perm, **kw):
+        for pl in [p for p in g.players if not p.lost]:
+            names = {}
+            for c in pl.library:
+                names[c.name] = names.get(c.name, 0) + 1
+
+            def _resolve(nm, _pl=pl):
+                if not _pl.library:
+                    return
+                top = _pl.library.pop()
+                g.log(f"{_pl.name} nombra {nm!r} y revela {top.name}")
+                if top.name == nm:
+                    _pl.hand.append(top)
+                else:
+                    _pl.library.insert(0, top)
+            if not names:
+                continue
+            ranked = sorted(names, key=lambda k: -names[k])
+            if _human(g, pl):
+                _cdb()._route_choice(g, pl, lambda _pl=pl, _r=ranked: _cdb()._human_target_choice(
+                    g, _pl, "mode", f"{perm.name}: nombrá una carta", [(n, n) for n in _r[:40]],
+                    lambda nm, __pl=_pl: _resolve(nm, __pl)), lambda: None)
+            else:
+                _resolve(ranked[0])
+    _add_trig(card, "attacks", _att)
+
+
+@line("no more than two creatures can attack you each combat.")
+def _crawlspace(card, data, text, m):
+    card.max_attackers_you = 2
+
+
+@line("no more than one creature can attack you each combat.")
+def _judoon(card, data, text, m):
+    card.max_attackers_you = 1
+
+
+@line("target creature becomes red and gains haste until end of turn.")
+def _crimson_wisps(card, data, text, m):
+    def _res(g, ctrl, targets):
+        tg = next((t for t in (targets or ()) if isinstance(t, Permanent) and _live(t)), None)
+
+        def _go(t):
+            had = "colors" in t.card.__dict__
+            old = t.card.__dict__.get("colors")
+            t.card.colors = {"R"}
+            t.temp_keywords.add("haste")
+            g.log(f"{t.name} se vuelve roja y gana prisa")
+            g.delayed_end.append(lambda gg, _c=t.card, _h=had, _o=old: (
+                setattr(_c, "colors", _o) if _h else _c.__dict__.pop("colors", None)))
+        if tg is not None:
+            _go(tg)
+        else:
+            cands = sorted([c for c in ctrl.creatures() if g.can_target(ctrl, c)],
+                           key=lambda c: (not c.summoning_sick, -c.power))
+            _cdb()._choose_tgt(g, ctrl, cands, f"{card.name}: elegí una criatura", _go)
+    _chain_resolve(card, _res)
+
+
+@line("whenever ~ deals combat damage to a player, you may pay {2}{b}. if you do, choose a color, then that player "
+      "reveals their hand and discards all cards of that color.")
+def _crosis(card, data, text, m):
+    cost = parse_cost("2B")
+
+    def _cd(g, perm, defender=None, **kw):
+        ctrl = perm.controller
+        if defender is None or not ctrl.can_pay(cost):
+            return
+
+        def _do():
+            if not ctrl.pay(cost):
+                return
+
+            def _col(c):
+                hit = [x for x in list(defender.hand) if c in _obj_colors(x)]
+                g.log(f"{defender.name} revela su mano y descarta {len(hit)} carta(s) "
+                      f"{_cdb()._COLOR_ES[c].lower()}(s)")
+                for x in hit:
+                    if x in defender.hand:
+                        defender.hand.remove(x)
+                        g.discard_card(defender, x)
+            cnt = {k: sum(1 for x in defender.hand if k in _obj_colors(x)) for k in "WUBRG"}
+            if _human(g, ctrl):
+                _cdb()._human_pick_color(g, ctrl, f"{perm.name}: elegí un color", _col)
+            else:
+                _col(max("WUBRG", key=lambda k: cnt[k]))
+        _may(g, ctrl, f"{perm.name}: ¿pagar {{2}}{{B}} para que {defender.name} descarte un color?", _do,
+             auto=(_do if defender.hand else (lambda: None)))
+    _add_trig(card, "combat_damage_to_player", _cd)
+
+
+@line("whenever this creature or another creature or planeswalker you control dies, each opponent loses 1 life and you "
+      "gain 1 life.")
+def _cruel_celebrant(card, data, text, m):
+    def _drain(g, perm, **kw):
+        ctrl = perm.controller
+        for o in g.opponents(ctrl):
+            o.life -= 1
+        g.gain_life(ctrl, 1)
+
+    def _death(g, perm, subject=None, player=None, self_death=False, **kw):
+        if self_death or (player is perm.controller):
+            _drain(g, perm)
+
+    def _pw(g, perm, subject=None, player=None, **kw):
+        if player is perm.controller:
+            _drain(g, perm)
+    _add_trig(card, "death", _death)
+    _add_trig(card, "pw_dies", _pw)
+
+
+@line("choose target player and another target player. the first player controls the second player during the second "
+      "player's next turn, and the second player controls the first player during the first player's next turn.")
+def _cruel_entertainment(card, data, text, m):
+    def _res(g, ctrl, targets):
+        live = [p for p in g.players if not p.lost]
+        if len(live) < 2:
+            return
+
+        def _set(a, b):
+            b.__dict__["_mindslaved_by"] = a
+            a.__dict__["_mindslaved_by"] = b
+            g.log(f"{card.name}: {a.name} controla el próximo turno de {b.name} y viceversa")
+        if _human(g, ctrl):
+            def _first(a):
+                _ask(g, ctrl, f"{card.name}: segundo jugador", [(p.name, p) for p in live if p is not a],
+                     lambda b: _set(a, b))
+            _ask(g, ctrl, f"{card.name}: primer jugador", [(p.name, p) for p in live], _first)
+            return
+        opps = sorted([o for o in live if o is not ctrl], key=lambda o: -sum(c.power for c in o.creatures()))
+        _set(ctrl, opps[0]) if len(opps) < 2 else _set(opps[0], opps[1])
+    card.on_cast_resolve = _res
+
+
+@line("whenever this creature attacks, you may have other attacking creatures get +x/+x until end of turn, where x is "
+      "this creature's power.")
+def _cultivator(card, data, text, m):
+    def _att(g, perm, **kw):
+        x = perm.power
+        others = [a for a in (getattr(g, "_cur_declared", None) or getattr(g, "_last_declared", None) or ())
+                  if a is not perm and a.attacking is not None and _live(a)]
+        if not others or x <= 0:
+            return
+
+        def _do():
+            for a in others:
+                _pump(a, x, x)
+            g.log(f"{perm.name}: los otros atacantes reciben +{x}/+{x}")
+        _may(g, perm.controller, f"{perm.name}: ¿los otros atacantes reciben +{x}/+{x}?", _do)
+    _add_trig(card, "attacks", _att)
+
+
+@line("whenever enchanted player draws a card, they lose 2 life and you gain 2 life.")
+def _curse_fools_wisdom(card, data, text, m):
+    def _d(g, perm, drawer=None, **kw):
+        if drawer is None or drawer is not getattr(perm, "enchanting_player", None):
+            return
+        drawer.life -= 2
+        g.gain_life(perm.controller, 2)
+        g.log(f"{perm.name}: {drawer.name} pierde 2 y {perm.controller.name} gana 2")
+    _add_trig(card, "opp_draw", _d)
+
+
+@line("creatures enchanted player controls attack each combat if able.")
+def _curse_nightly_hunt(card, data, text, m):
+    card.forced_attack = "enchanted"
+
+
+@line("turn target creature face down. it's a 2/2 cyberman artifact creature.")
+def _cyber_conversion(card, data, text, m):
+    def _res(g, ctrl, targets):
+        tg = next((t for t in (targets or ()) if isinstance(t, Permanent) and _live(t)), None)
+
+        def _go(t):
+            if not _live(t) or getattr(t.card, "_real", None) is not None:
+                return
+            px = g._face_down_proxy(t.card, g.owner_of(t) or t.controller, "cyber")
+            px.types = {"artifact", "creature"}
+            px.subtypes = {"Cyberman"}
+            t.card = px
+            for k in [k for k in t.counters if k not in ("+1/+1", "-1/-1")]:
+                pass
+            g.log(f"{card.name}: {px._real.name} queda boca abajo como un Cyberman 2/2")
+        if tg is not None:
+            _go(tg)
+            return
+        cands = sorted([c for o in g.opponents(ctrl) for c in o.creatures() if g.can_target(ctrl, c)
+                        and getattr(c.card, "_real", None) is None], key=lambda c: -(_cmc(c) + c.power))
+        _cdb()._choose_tgt(g, ctrl, cands, f"{card.name}: elegí una criatura", _go)
+    card.on_cast_resolve = _res
+
+
+@line("whenever this creature attacks and isn't blocked, it gets +x/+0 until end of turn, where x is the number of "
+      "attacking artifact creatures.")
+def _cybermat(card, data, text, m):
+    def _ub(g, perm, **kw):
+        x = sum(1 for pl in g.players for a in pl.battlefield
+                if a.attacking is not None and a.is_creature() and "artifact" in a.card.types)
+        _pump(perm, x, 0)
+        g.log(f"{perm.name} recibe +{x}/+0")
+    _add_trig(card, "unblocked", _ub)
+
+
+@line("nonlegendary artifact creatures you control have myriad.")
+def _cybermen_squadron(card, data, text, m):
+    _kind_grant(card, {"myriad"}, lambda pm: pm.is_creature() and "artifact" in pm.card.types
+                and not pm.card.is_legendary())
+
+
+@line("whenever this vehicle deals combat damage to a player, put the top two cards of that player's library onto the "
+      "battlefield face down under your control. they're 2/2 cyberman artifact creatures.")
+def _cybership(card, data, text, m):
+    def _cd(g, perm, defender=None, **kw):
+        if defender is None:
+            return
+        for _ in range(2):
+            if not defender.library:
+                break
+            c = defender.library.pop()
+            px = g._face_down_proxy(c, defender, "cyber")
+            px.types = {"artifact", "creature"}
+            px.subtypes = {"Cyberman"}
+            g.move_to_battlefield(px, perm.controller)
+        g.log(f"{perm.name}: dos cartas de {defender.name} entran boca abajo como Cybermen 2/2")
+    _add_trig(card, "combat_damage_to_player", _cd)
+
+
+@line('noncreature, non-equipment artifacts you control are equipment in addition to their other types and have '
+      '"equipped creature gets +1/+0" and equip {1}.')
+def _dan_lewis(card, data, text, m):
+    _equipify(card, lambda src, pm: "artifact" in pm.card.types and not pm.is_creature()
+              and "equipment" not in {s.lower() for s in pm.card.subtypes}, 1, [("{1}", "Equipar")])
+
+
+@line("when this land enters, sacrifice it unless you return a non-lair land you control to its owner's hand.")
+def _lair_land(card, data, text, m):
+    def _etb(g, ctrl, perm):
+        pool = sorted([pm for pm in ctrl.battlefield if pm.card.is_land() and pm is not perm
+                       and not pm.has_subtype("lair")], key=lambda pm: (not pm.tapped, "basic" not in pm.card.supertypes))
+
+        def _ret(pm):
+            _cdb()._bounce_pm(g, pm, "vuelve a la mano")
+        if not pool:
+            g.to_graveyard(perm, "sacrificio (sin tierra para devolver)")
+            return
+        if _human(g, ctrl):
+            _cdb()._route_choice(g, ctrl, lambda: _cdb()._human_target_choice(
+                g, ctrl, "etb_target", f"{perm.name}: devolvé una tierra no Guarida (o sacrificala)",
+                [(_cdb()._tgt_label(g, x), x) for x in pool], _ret, allow_none=True,
+                on_none=lambda: g.to_graveyard(perm, "sacrificio")), lambda: _ret(pool[0]))
+        else:
+            _ret(pool[0])
+    _chain(card, "on_etb", _etb)
+
+
+@line("constellation — whenever this enchantment or another enchantment you control enters, this enchantment becomes "
+      "a 5/5 demon creature with flying and haste in addition to its other types until end of turn.")
+def _daxos_torment(card, data, text, m):
+    def _etb(g, perm, subject=None, **kw):
+        if subject is None or subject.controller is not perm.controller or "enchantment" not in subject.card.types:
+            return
+        _animate_eot(g, perm, 5, 5, ("flying", "haste"), ("Demon",))
+        g.log(f"{perm.name} se vuelve un Demonio 5/5 hasta el fin del turno")
+    _add_trig(card, "etb", _etb)
+
+
+@line("whenever a creature an opponent controls attacks one of your opponents, double its power until end of turn.")
+def _death_kiss(card, data, text, m):
+    def _att(g, perm, attacker=None, defender=None, **kw):
+        ctrl = perm.controller
+        if attacker is None or attacker.controller is ctrl:
+            return
+        dpl = defender if isinstance(defender, Player) else getattr(defender, "controller", None)
+        if dpl is None or dpl is ctrl or not isinstance(defender, Player):
+            return
+        if attacker.power > 0:
+            attacker.temp_pt[0] += attacker.power
+            g.log(f"{perm.name}: se duplica la fuerza de {attacker.name}")
+    _add_trig(card, "any_creature_attacks", _att)
+
+
+@line("mold earth — whenever one or more lands enter under an opponent's control without being played, you may search "
+      "your library for a plains card, put it onto the battlefield tapped, then shuffle. do this only once each turn.")
+def _terramancer(card, data, text, m):
+    def _etb(g, perm, subject=None, **kw):
+        ctrl = perm.controller
+        if subject is None or subject.controller is ctrl or not subject.card.is_land() \
+                or getattr(subject, "_played_turn", None) == g.turn or getattr(perm, "_mold_turn", None) == g.turn:
+            return
+        if not any(c.is_land() and "plains" in {s.lower() for s in c.subtypes} for c in ctrl.library):
+            return
+        perm._mold_turn = g.turn
+        eff = _cdb()._search_library_effect(lambda c: c.is_land() and "plains" in {s.lower() for s in c.subtypes},
+                                            to_battlefield=True, tapped=True, label="una Llanura")
+        _may(g, ctrl, f"{perm.name}: ¿buscar una Llanura y ponerla en el campo girada?", lambda: eff(g, ctrl))
+    _add_trig(card, "etb", _etb)
+
+
+@line("whenever an opponent draws their second card each turn, this creature becomes prepared.")
+def _defacing(card, data, text, m):
+    def _d(g, perm, drawer=None, **kw):
+        if drawer is None or drawer is perm.controller or getattr(drawer, "draws_this_turn", 0) != 2:
+            return
+        perm._prepared = True
+        g.log(f"{perm.name} queda preparada")
+    _add_trig(card, "opp_draw", _d)
+
+
+@line("you may choose new targets for target spell or ability.")
+def _deflecting_swat(card, data, text, m):
+    def _res(g, ctrl, targets):
+        tg = next((t for t in (targets or ()) if hasattr(t, "resolve") and t in g.stack), None)
+        if tg is None:
+            cands = [o for o in reversed(g.stack) if getattr(o, "targets", None)
+                     and getattr(o, "source", None) is not card]
+            tg = next((o for o in cands if o.controller is not ctrl), cands[0] if cands else None)
+        if tg is not None:
+            _retarget(g, ctrl, tg)
+    card.on_cast_resolve = _res
+
+
+@line("this vehicle can't be blocked except by vehicles.")
+def _deluxe_dragster(card, data, text, m):
+    card.unblock_except_sub = "vehicle"
+
+
+@line("once during each of your turns, you may cast an enchantment spell by paying life equal to its mana value "
+      "rather than paying its mana cost.")
+def _demon_fate(card, data, text, m):
+    def _ga(g, src, pl, c):
+        if pl is not src.controller or not _ctrl_turn(g, pl) or "enchantment" not in _types(c) \
+                or getattr(src, "_fate_turn", None) == g.turn or c.cost is None:
+            return None
+        n = c.cost.cmc
+        if n <= 0 or pl.life <= n + (0 if _human(g, pl) else 6):
+            return None
+        return (("life", None, n), Cost(0, ()))
+
+    def _cast(g, perm, card=None, player=None, **kw):
+        if card is not None and getattr(card, "_alt_src", None) is perm and isinstance(getattr(card, "_alt_kind", None),
+                                                                                         tuple):
+            perm._fate_turn = g.turn
+            card._alt_src = None
+    card.grant_alt_cost = _ga
+    _add_trig(card, "cast", _cast)
+
+
+@line("whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. if "
+      "you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type "
+      "with the sacrificed creature. put that card onto the battlefield and the rest on the bottom of your library in a "
+      "random order.")
+def _descendants_fury(card, data, text, m):
+    def _cdd(g, perm, hits=(), **kw):
+        ctrl = perm.controller
+        groups = {}
+        for src, tgt, n in hits:
+            if isinstance(tgt, Player) and isinstance(src, Permanent) and src.controller is ctrl:
+                groups.setdefault(tgt, []).append(src)
+        for pl, srcs in groups.items():
+            pool = sorted({id(s): s for s in srcs if _live(s) and s.card.subtypes}.values(), key=lambda s: _cmc(s))
+
+            def _sac(s):
+                if not _live(s):
+                    return
+                types_ = {x.lower() for x in s.card.subtypes} | ({"*"} if getattr(s.card, "changeling", False) else set())
+                g.to_graveyard(s, f"sacrificio ({perm.name})")
+                hit, rest = _cdb()._reveal_until(
+                    g, ctrl, lambda c: c.is_creature() and ("*" in types_ or getattr(c, "changeling", False)
+                                                            or bool(types_ & {x.lower() for x in c.subtypes})))
+                if hit is not None:
+                    g.move_to_battlefield(hit, ctrl)
+                    g.log(f"{perm.name}: {hit.name} entra al campo")
+                _cdb()._bottom_random(g, ctrl, rest)
+            _cdb()._choose_tgt(g, ctrl, pool, f"{perm.name}: ¿sacrificar una de ellas?", _sac, allow_none=True)
+    _add_trig(card, "combat_damage_done", _cdd)
+
+
+@line("{t}: this land deals 1 damage to target attacking creature. activate only during the end of combat step.")
+def _desert(card, data, text, m):
+    # la ventana de esta habilidad es el paso de fin de combate: al llegar, su controlador
+    # decide si la activa (gira el Desierto) contra una criatura que estaba atacando
+    def _eoc(g, perm, attackers=(), **kw):
+        ctrl = perm.controller
+        if perm.tapped:
+            return
+        cands = [a for a in attackers if _live(a) and a.controller is not ctrl and g.can_target(ctrl, a)]
+        if not cands:
+            return
+        if _human(g, ctrl):
+            def _shoot(a):
+                if not perm.tapped and _live(a):
+                    perm.tapped = True
+                    g.deal_damage(perm, a, 1)
+            _cdb()._route_choice(g, ctrl, lambda: _cdb()._human_target_choice(
+                g, ctrl, "etb_target", f"{perm.name}: ¿girar para hacer 1 de daño a una criatura atacante?",
+                [(_cdb()._tgt_label(g, a), a) for a in cands], _shoot, allow_none=True), lambda: None)
+            return
+        kill = [a for a in cands if a.toughness - a.damage <= 1]
+        if kill:
+            perm.tapped = True
+            g.deal_damage(perm, max(kill, key=lambda a: _cmc(a)), 1)
+    _add_trig(card, "end_combat", _eoc)
+
+
+@line("as long as you have the city's blessing, detectives you control can't be blocked.")
+def _detective_month(card, data, text, m):
+    _kind_grant(card, {"unblockable"}, lambda pm: pm.is_creature() and pm.has_subtype("detective")
+                and getattr(pm.controller, "citys_blessing", False))
+
+
+@line("all creatures gain fear until end of turn.")
+def _dirge_fear(card, data, text, m):
+    def _res(g, ctrl, targets):
+        for pl in g.players:
+            for pm in pl.creatures():
+                pm.temp_keywords.add("fear")
+        g.log(f"{card.name}: todas las criaturas ganan miedo")
+    _chain_resolve(card, _res)
+
+
+@line("when you cycle this card, you may have target creature gain fear until end of turn.")
+def _dirge_cycle(card, data, text, m):
+    def _cy(g, p):
+        cands = sorted([c for c in p.creatures() if g.can_target(p, c)], key=lambda c: -c.power)
+
+        def _f(c):
+            c.temp_keywords.add("fear")
+            g.log(f"{c.name} gana miedo")
+        _cdb()._choose_tgt(g, p, cands, "Elegí una criatura que gana miedo", _f, allow_none=True)
+    prev = getattr(card, "cycle_trigger", None)
+    card.cycle_trigger = _cy if prev is None else (lambda g, p, _a=prev: (_a(g, p), _cy(g, p)))
+
+
+@line("whenever you cast an instant or sorcery spell with mana value 5 or greater from your hand, this creature "
+      "becomes prepared.")
+def _dirgur(card, data, text, m):
+    def _cast(g, perm, card=None, player=None, **kw):
+        if card is None or player is not perm.controller or not ({"instant", "sorcery"} & _types(card)):
+            return
+        if _cmc(card) >= 5 and getattr(card, "_cast_from_hand", False):
+            perm._prepared = True
+            g.log(f"{perm.name} queda preparada")
+    _add_trig(card, "cast", _cast)
+
+
+def _historic(pm):
+    c = pm.card
+    return "artifact" in c.types or c.is_legendary() or "saga" in {s.lower() for s in c.subtypes}
+
+
+@line("as a historic permanent you control enters, it becomes a 7/7 dinosaur creature in addition to its other types.")
+def _displaced_dinos(card, data, text, m):
+    def _em(g, src, perm):
+        if perm.controller is src.controller and _historic(perm):
+            perm.animated = True
+            perm.set_base_pt = (7, 7)
+            perm.added_subtypes = set(perm.added_subtypes) | {"Dinosaur"}
+            g.log(f"{perm.name} entra como una criatura Dinosaurio 7/7")
+    card.enter_mod = _em
+
+
+def _dice_rows(data):
+    rows = []
+    for ln in (data.get("oracle_text") or "").split("\n"):
+        mm = re.match(r"\s*(\d+)(?:\s*[—–-]\s*(\d+)|(\+))?\s*\|\s*(.+)$", ln)
+        if mm:
+            lo = int(mm.group(1))
+            hi = 999 if mm.group(3) else (int(mm.group(2)) if mm.group(2) else lo)
+            rows.append((lo, hi, mm.group(4).strip().lower()))
+    return rows
+
+
+@line("roll a d20 and add the number of cards in your hand.")
+def _diviners_portent(card, data, text, m):
+    rows = _dice_rows(data)
+
+    def _res(g, ctrl, targets):
+        x = max(0, getattr(g, "spell_x", 0) or 0)
+        r = _roll(g, ctrl, 20) + len(ctrl.hand)
+        g.log(f"{card.name}: resultado {r}")
+        row = next((t for lo, hi, t in rows if lo <= r <= hi), "")
+        if row.startswith("scry x"):
+            _scry(g, ctrl, x)
+        if "draw x cards" in row:
+            ctrl.draw(x, g)
+    card.on_cast_resolve = _res
+
+
+@line("15+ | scry x, then draw x cards.")
+def _diviners_portent_hi(card, data, text, m):
+    card.dice_high_row = "scry x, then draw x cards"
+
+
+@line("each creature you control but don't own gets +2/+2, has menace and deathtouch, and is a pirate in addition to "
+      "its other types.")
+def _don_andres(card, data, text, m):
+    def _stolen(pm):
+        g = pm.game
+        return g is not None and pm.is_creature() and g.owner_of(pm) is not pm.controller
+    _add_static(card, lambda src, tgt: (2, 2) if tgt.controller is src.controller and _stolen(tgt) else (0, 0))
+    _kind_grant(card, {"menace", "deathtouch"}, _stolen)
+    grants = list(getattr(card, "static_grants", None) or [])
+    grants.append((lambda src, pm: pm.controller is src.controller and _stolen(pm), (), ("Pirate",)))
+    card.static_grants = grants
+
+
+@line("whenever ~ or a creature it's paired with is dealt damage, ~ deals that much damage to target opponent.")
+def _donna_noble(card, data, text, m):
+    def _dmg(g, perm, target=None, amount=0, **kw):
+        if amount <= 0 or not isinstance(target, Permanent):
+            return
+        if target is not perm and target is not getattr(perm, "_paired", None):
+            return
+        _cdb()._pick_opponent(g, perm.controller, lambda o: g.deal_damage(perm, o, amount))
+    _add_trig(card, "__x_damage", _dmg)
+
+
+@line("sacrifice an eldrazi scion: tap target creature.")
+def _drowner(card, data, text, m):
+    def _eff_(g, ctrl, perm, targets):
+        cands = sorted([c for o in g.opponents(ctrl) for c in o.creatures() if not c.tapped and g.can_target(ctrl, c)],
+                       key=lambda c: -c.power)
+
+        def _tap(c):
+            c.tapped = True
+            g.log(f"{perm.name}: gira {c.name}")
+        _cdb()._choose_tgt(g, ctrl, cands, f"{perm.name}: girá una criatura", _tap)
+    card.activated_abilities = tuple(ab for ab in (card.activated_abilities or ())
+                                     if "tap target creature" not in str(ab.get("label", "")).lower())
+    _add_ability(card, {"cost": Cost(0, ()), "tap": False, "sacrifice_other": {"type": "scion", "count": 1},
+                        "label": "Sacrificá un Eldrazi Vástago: girá una criatura", "effect": _eff_,
+                        "target_spec": None, "target_count": 1})
+
+
+def _zone_subtype_hook(attr, pred_card, subs):
+    """sba_hook: agrega `subs` a las cartas (fuera del campo) del dueño que cumplen
+    `pred_card`; los revierte al salir el permanente."""
+    def _hook(g, perm):
+        ctrl = perm.controller
+        marked = perm.__dict__.setdefault(attr, {})
+        want = [c for z in (ctrl.hand, ctrl.library, ctrl.graveyard, ctrl.exile, ctrl.command) for c in z
+                if pred_card(c)]
+        wid = {id(c) for c in want}
+        for k, (c, added) in list(marked.items()):
+            if k not in wid:
+                c.subtypes = set(c.subtypes) - added
+                del marked[k]
+        for c in want:
+            if id(c) in marked:
+                continue
+            added = {s for s in subs if s not in c.subtypes}
+            if added:
+                c.subtypes = set(c.subtypes) | added
+                marked[id(c)] = (c, added)
+
+    def _leave(g, ctrl, perm):
+        for c, added in (perm.__dict__.get(attr) or {}).values():
+            c.subtypes = set(c.subtypes) - added
+        perm.__dict__[attr] = {}
+    return _hook, _leave
+
+
+@line("lands you control and land cards you own that aren't on the battlefield are deserts in addition to their other "
+      "types.")
+def _dune_chanter(card, data, text, m):
+    grants = list(getattr(card, "static_grants", None) or [])
+    grants.append((lambda src, pm: pm.controller is src.controller and pm.card.is_land(), (), ("Desert",)))
+    card.static_grants = grants
+    hook, leave = _zone_subtype_hook("_dune_marked", lambda c: c.is_land(), ("Desert",))
+    card.sba_hook = hook
+    _chain(card, "on_leave", leave)

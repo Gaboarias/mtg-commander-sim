@@ -283,3 +283,194 @@ def test_biotransference_makes_creatures_artifacts():
     g.to_graveyard(bio)
     g.sba()
     assert "artifact" not in c.types
+
+
+# --------------------------------------------------------------------------- B–D
+
+def test_brave_the_sands_extra_block():
+    g, me, ops = new_game()
+    put(g, real("Brave the Sands"), me)
+    b = put(g, creature("B", "W", 2, 2), me)
+    assert g.extra_blocks_of(b) == 1
+
+
+def test_challenger_troll_max_blockers():
+    g, me, ops = new_game()
+    put(g, real("Challenger Troll"), me)
+    big = put(g, creature("Big", "G", 5, 5), me)
+    small = put(g, creature("Small", "G", 2, 2), me)
+    assert g.max_blockers_of(big) == 1 and g.max_blockers_of(small) is None
+
+
+def test_crawlspace_limits_attackers():
+    g, me, ops = new_game()
+    put(g, real("Crawlspace"), ops[0])
+    atk = [put(g, creature(f"A{i}", "G", 2, 2), me) for i in range(4)]
+    decl = _attack(g, me, atk)
+    assert len(decl) == 2
+
+
+def test_clot_sliver_grants_regeneration():
+    g, me, ops = new_game()
+    put(g, real("Clot Sliver"), me)
+    s = put(g, creature("Other Sliver", "G", 1, 1, subtypes=("Sliver",)), me)
+    g.sba()
+    labels = [a.get("label", "") for a in s.card.activated_abilities]
+    assert any("egenerate" in x for x in labels)
+    give_lands(g, me, 2)
+    idx = next(i for i, a in enumerate(s.card.activated_abilities) if "egenerate" in a.get("label", ""))
+    assert g.activate_ability(s, idx)
+    run(g)
+    assert getattr(s, "regen_shields", 0) >= 1
+
+
+def test_crystalline_sliver_shroud():
+    g, me, ops = new_game()
+    put(g, real("Crystalline Sliver"), me)
+    s = put(g, creature("Sl", "G", 1, 1, subtypes=("Sliver",)), ops[0])
+    assert s.has("shroud")
+
+
+def test_armed_with_proof_clues_equip():
+    g, me, ops = new_game()
+    put(g, real("Armed with Proof"), me)
+    run(g)
+    clue = next(p for p in me.battlefield if p.name == "Clue")
+    c = put(g, creature("C", "W", 1, 1), me)
+    g.sba()
+    idx = next(i for i, a in enumerate(clue.card.activated_abilities) if str(a.get("label", "")).startswith("Equipar"))
+    give_lands(g, me, 2)
+    assert g.activate_ability(clue, idx)
+    run(g)
+    assert clue.enchanting is c and c.power == 3
+
+
+def test_contaminant_grafter_proliferates():
+    g, me, ops = new_game()
+    put(g, real("Contaminant Grafter"), me)
+    a = put(g, creature("A", "G", 2, 2), me)
+    a.counters["+1/+1"] = 1
+    a.attacking = ops[0]
+    g.active_index = 0
+    g._combat_damage([a], first_strike=False)
+    run(g)
+    assert a.counters["+1/+1"] == 2
+
+
+def test_cruel_celebrant_drains_on_death():
+    g, me, ops = new_game()
+    put(g, real("Cruel Celebrant"), me)
+    c = put(g, creature("C", "W", 1, 1), me)
+    l0 = ops[0].life
+    g.destroy(c)
+    run(g)
+    assert ops[0].life == l0 - 1
+
+
+def test_curse_of_fools_wisdom():
+    g, me, ops = new_game()
+    cu = put(g, real("Curse of Fool's Wisdom"), me)
+    cu.enchanting_player = ops[0]
+    l0, m0 = ops[0].life, me.life
+    ops[0].draw(1, g)
+    run(g)
+    assert ops[0].life == l0 - 2 and me.life == m0 + 2
+
+
+def test_cybership_steals_top_cards():
+    g, me, ops = new_game()
+    cs = put(g, real("Cybership"), me)
+    n0 = len(me.battlefield)
+    g.deal_damage(cs, ops[0], 8, combat=True)
+    run(g)
+    cy = [p for p in me.battlefield if p.has_subtype("cyberman")]
+    assert len(cy) == 2 and all("artifact" in p.card.types and p.power == 2 for p in cy)
+
+
+def test_chandra_minus_x():
+    g, me, ops = new_game()
+    ch = put(g, real("Chandra, Flamecaller"), me)
+    o = put(g, creature("O", "G", 3, 3), ops[0])
+    idx = len(ch.loyalty_abils()[0]) - 1
+    assert g.activate_loyalty(ch, idx, x=3)
+    run(g)
+    assert o not in ops[0].battlefield and ch.counters["loyalty"] == 1
+
+
+def test_commit_second_from_top():
+    g, me, ops = new_game()
+    o = put(g, creature("Target", "G", 3, 3), ops[0])
+    real("Commit // Memory").on_cast_resolve(g, me, [o])
+    assert o not in ops[0].battlefield and ops[0].library[-2] is o.card
+
+
+def test_encore_broodmate():
+    g, me, ops = new_game(2)
+    c = real("Broodmate Tyrant")
+    me.graveyard.append(c)
+    ab = next(a for a in c.gy_abilities if a["label"] == "Encore")
+    ab["effect"](g, me, c)
+    run(g)
+    toks = [p for p in me.battlefield if p.name == "Broodmate Tyrant"]
+    assert len(toks) == 2 and {p._forced_def[1] for p in toks} == set(ops)
+
+
+def test_backup_three_instances():
+    g, me, ops = new_game()
+    o = put(g, creature("Other", "G", 2, 2), me)
+    o.summoning_sick = False
+    put(g, real("Conclave Sledge-Captain"), me)
+    assert o.counters.get("+1/+1") == 3 and "trample" in o.temp_keywords
+
+
+def test_demon_of_fates_design_life_cost():
+    g, me, ops = new_game()
+    put(g, real("Demon of Fate's Design"), me)
+    g.active_index = 0
+    e = cardsdb.build_card_from_data({"name": "Glyph", "mana_cost": "{3}{W}", "type_line": "Enchantment",
+                                      "oracle_text": "When this enchantment enters, you gain 1 life."})
+    me.hand.append(e)
+    l0 = me.life
+    assert g.cast(me, e)
+    run(g)
+    assert me.life == l0 - 4 + 1
+    e2 = cardsdb.build_card_from_data({"name": "Glyph2", "mana_cost": "{3}{W}", "type_line": "Enchantment",
+                                       "oracle_text": "When this enchantment enters, you gain 1 life."})
+    me.hand.append(e2)
+    assert not g.cast(me, e2)
+
+
+def test_displaced_dinosaurs_historic():
+    g, me, ops = new_game()
+    put(g, real("Displaced Dinosaurs"), me)
+    a = put(g, artifact("Trinket"), me)
+    assert a.is_creature() and (a.power, a.toughness) == (7, 7) and a.has_subtype("dinosaur")
+
+
+def test_dune_chanter_deserts():
+    g, me, ops = new_game()
+    dc = put(g, real("Dune Chanter"), me)
+    give_lands(g, me, 1)
+    g.sba()
+    assert me.lands()[0].has_subtype("desert") and "Desert" in me.library[0].subtypes
+    g.to_graveyard(dc)
+    g.sba()
+    assert "Desert" not in me.library[0].subtypes
+
+
+def test_deluxe_dragster_only_vehicles_block():
+    g, me, ops = new_game()
+    d = put(g, real("Deluxe Dragster"), me)
+    b = put(g, creature("B", "G", 3, 3), ops[0])
+    assert not g._can_block_evasion(d, b)
+
+
+def test_death_kiss_doubles_power():
+    g, me, ops = new_game(2)
+    put(g, real("Death Kiss"), me)
+    a = put(g, creature("A", "G", 3, 3), ops[0])
+    g.active_index = 1
+    a.summoning_sick = False
+    g._declare_attackers(ops[0], [(a, ops[1])])
+    run(g)
+    assert a.power == 6
