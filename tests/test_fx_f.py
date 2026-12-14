@@ -840,3 +840,403 @@ def test_reverse_the_sands_swaps_with_highest():
     me.life = 5
     real("Reverse the Sands").on_cast_resolve(g, me, [])
     assert me.life == 40 and ops[0].life == 5
+
+
+def test_rienne_anthem_and_return():
+    g, me, ops = new_game()
+    put(g, real("Rienne, Angel of Rebirth"), me)
+    mc = put(g, build("Gold", "{G}{W}", "Creature — Bear", "", 2, 2), me)
+    assert mc.power == 3
+    g.destroy(mc)
+    run(g)
+    g.end_turn(me)
+    assert any(c.name == "Gold" for c in me.hand)
+
+
+def test_righteous_authority_and_well_of_ideas_draw_extra():
+    g, me, ops = new_game()
+    put(g, real("Well of Ideas"), me)
+    h = len(ops[0].hand)
+    g.turn = 2
+    g.active_index = 1
+    g.begin_turn(ops[0])
+    assert len(ops[0].hand) == h + 2
+
+
+def test_rivers_rebuke_bounces_all():
+    g, me, ops = new_game()
+    put(g, creature("O1", "2", 2, 2), ops[0])
+    put(g, artifact("Rock"), ops[0])
+    give_lands(g, ops[0], 1)
+    real("River's Rebuke").on_cast_resolve(g, me, [ops[0]])
+    assert [pm.name for pm in ops[0].battlefield] == ["Land"]
+
+
+def test_roar_of_resistance_pumps_attackers():
+    g, me, ops = new_game()
+    put(g, real("Roar of Resistance"), me)
+    a = put(g, creature("A", "2", 2, 2), me)
+    a.summoning_sick = False
+    give_lands(g, me, 2, colors=(R,))
+    g._declare_attackers(me, [(a, ops[0])])
+    run(g)
+    assert a.power == 4
+
+
+def test_robobrain_energy():
+    g, me, ops = new_game()
+    put(g, build("Bot", "{2}", "Artifact Creature — Robot", "", 1, 1), me)
+    put(g, real("Robobrain War Mind"), me)
+    assert me.energy == 2
+
+
+def test_rolling_hamsphere_hamster_bonus():
+    g, me, ops = new_game()
+    rh = put(g, real("Rolling Hamsphere"), me)
+    rh.temp_creature = True
+    h = creature("Ham", "1", 1, 1)
+    h.subtypes = {"Hamster"}
+    put(g, h, me)
+    assert rh.power == 5
+
+
+def test_run_away_together_bounces_two():
+    g, me, ops = new_game()
+    a = put(g, creature("Mine", "1", 1, 1), me)
+    b = put(g, creature("Theirs", "4", 4, 4), ops[0])
+    real("Run Away Together").on_cast_resolve(g, me, [])
+    assert a not in me.battlefield and b not in ops[0].battlefield
+
+
+def test_run_for_your_life_haste_evasion():
+    g, me, ops = new_game()
+    a = put(g, creature("A", "2", 2, 2), me)
+    b = put(g, creature("B", "2", 2, 2), ops[0])
+    real("Run for Your Life").on_cast_resolve(g, me, [a])
+    assert a.has("haste") and not g._can_block_evasion(a, b)
+
+
+def test_ruthless_winnower_each_upkeep():
+    g, me, ops = new_game()
+    put(g, real("Ruthless Winnower"), me)
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    g.emit("each_upkeep", active=ops[0])
+    run(g)
+    assert o not in ops[0].battlefield
+
+
+def test_ruxa_vanilla_assigns_unblocked():
+    g, me, ops = new_game()
+    put(g, real("Ruxa, Patient Professor"), me)
+    v = put(g, creature("Vanilla", "2", 2, 2), me)
+    assert v.has("assign_unblocked")
+
+
+def test_sadistic_shell_game_destroys():
+    g, me, ops = new_game(2)
+    put(g, creature("O1", "2", 2, 2), ops[0])
+    put(g, creature("O2", "2", 3, 3), ops[1])
+    mine = put(g, creature("Mine", "2", 2, 2), me)
+    real("Sadistic Shell Game").on_cast_resolve(g, me, [])
+    assert mine in me.battlefield and not ops[0].creatures() and not ops[1].creatures()
+
+
+def test_sage_of_the_maze_any_combination():
+    g, me, ops = new_game()
+    sg = put(g, real("Sage of the Maze"), me)
+    sg.summoning_sick = False
+    assert me.pay(parse("WU")) and sg.tapped
+
+
+def test_sally_sparrow_investigates_once():
+    g, me, ops = new_game()
+    put(g, real("Sally Sparrow"), me)
+    for i in range(2):
+        c = put(g, creature(f"C{i}", "1", 1, 1), me)
+        g.destroy(c)
+        run(g)
+    assert sum(1 for pm in me.battlefield if pm.name == "Clue") == 1
+
+
+def test_salvation_colossus_unearth_energy():
+    g, me, ops = new_game()
+    sc = real("Salvation Colossus")
+    me.graveyard.append(sc)
+    me.energy = 8
+    assert g.play_from_graveyard(me, sc)
+    assert me.energy == 0 and any(pm.name == "Salvation Colossus" for pm in me.battlefield)
+
+
+def test_sanctuary_blade_protection_color():
+    g, me, ops = new_game()
+    sb = put(g, real("Sanctuary Blade"), me)
+    c = put(g, creature("Host", "2", 2, 2), me)
+    put(g, creature("Redguy", "R", 2, 2), ops[0])
+    give_lands(g, me, 3)
+    idx = next(i for i, ab in enumerate(sb.card.activated_abilities) if ab["label"].startswith("Equipar"))
+    assert g.activate_ability(sb, idx)
+    run(g)
+    assert "red" in c.protections()
+
+
+def test_saskia_redirects_combat_damage():
+    g, me, ops = new_game(2)
+    sk = put(g, real("Saskia the Unyielding"), me)
+    sk.chosen_opp = ops[1]
+    a = put(g, creature("A", "2", 3, 3), me)
+    g.deal_damage(a, ops[0], 3, combat=True)
+    run(g)
+    assert ops[1].life == 37
+
+
+def test_sauron_ring_on_commander_death():
+    g, me, ops = new_game()
+    put(g, real("Sauron, Lord of the Rings"), me)
+    cmd = ops[0].commanders[0] if getattr(ops[0], "commanders", None) else ops[0].commander
+    ops[0].command.remove(cmd) if cmd in ops[0].command else None
+    pm = put(g, cmd, ops[0])
+    t0 = getattr(me, "ring_level", 0)
+    g.destroy(pm)
+    run(g)
+    assert getattr(me, "ring_level", 0) == t0 + 1
+
+
+def test_scholarship_sponsor_ramps_behind():
+    g, me, ops = new_game()
+    give_lands(g, ops[0], 3)
+    me.library = [land("Forest", [G], basic=True) for _ in range(5)]
+    put(g, real("Scholarship Sponsor"), me)
+    assert len(me.lands()) == 3
+
+
+def test_secret_arcade_types():
+    g, me, ops = new_game()
+    sa = put(g, real("Secret Arcade"), me)
+    c = put(g, creature("C", "2", 2, 2), me)
+    run(g)
+    assert "enchantment" in c.card.types
+    g.destroy(c)
+    run(g)
+    assert "enchantment" not in c.card.types
+
+
+def test_seeker_of_slaanesh_forces_attack():
+    g, me, ops = new_game()
+    put(g, real("Seeker of Slaanesh"), me)
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    o.summoning_sick = False
+    decl = g._declare_attackers(ops[0], [])
+    assert o in decl
+
+
+def test_sehts_tiger_player_protection():
+    g, me, ops = new_game()
+    put(g, creature("Red", "R", 2, 2), ops[0])
+    put(g, real("Seht's Tiger"), me)
+    assert "red" in me.protections()
+
+
+def test_selvala_adds_x():
+    g, me, ops = new_game()
+    sv = put(g, real("Selvala, Heart of the Wilds"), me)
+    sv.summoning_sick = False
+    put(g, creature("Big", "5", 5, 5), me)
+    give_lands(g, me, 1)
+    idx = len(sv.card.activated_abilities) - 1
+    assert g.activate_ability(sv, idx)
+    run(g)
+    assert me.mana_pool == 5
+
+
+def test_serene_master_exchanges_power():
+    g, me, ops = new_game()
+    sm = put(g, real("Serene Master"), me)
+    a = put(g, creature("Atk", "5", 7, 7), ops[0])
+    a.summoning_sick = False
+    decl = g._declare_attackers(ops[0], [(a, me)])
+    g._apply_block_pairs(decl, [(a, sm)])
+    g._combat_block_triggers(decl)
+    assert sm.power == 7 and a.power == 0
+
+
+def test_serra_avenger_turn_restriction():
+    g, me, ops = new_game()
+    sa = real("Serra Avenger")
+    g.active_index = 0
+    me.turns_taken = 2
+    assert not sa.cast_only_if(g, me)
+    me.turns_taken = 4
+    assert sa.cast_only_if(g, me)
+
+
+def test_servant_of_the_conduit_energy_mana():
+    g, me, ops = new_game()
+    sv = put(g, real("Servant of the Conduit"), me)
+    sv.summoning_sick = False
+    assert me.energy == 2
+    assert me.pay(parse("U")) and me.energy == 1
+
+
+def test_shadowgrange_madness_life():
+    g, me, ops = new_game()
+    sa = real("Shadowgrange Archfiend")
+    assert sa.madness.cmc == 3 and sa.madness_life == 8
+
+
+def test_shared_trauma_mills_everyone():
+    g, me, ops = new_game()
+    give_lands(g, me, 2)
+    real("Shared Trauma").on_cast_resolve(g, me, [])
+    assert len(me.graveyard) == 2 and len(ops[0].graveyard) == 2
+
+
+def test_shields_of_velis_vel_all_types():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "2", 2, 2), me)
+    real("Shields of Velis Vel").on_cast_resolve(g, me, [me])
+    assert c.toughness == 3 and c.has_subtype("elf") and c.has_subtype("dragon")
+
+
+def test_shifting_sliver_block_rule():
+    g, me, ops = new_game()
+    ss = put(g, real("Shifting Sliver"), me)
+    b = put(g, creature("B", "2", 2, 2), ops[0])
+    assert not g._can_block_evasion(ss, b)
+
+
+def test_shipbreaker_kraken_monstrous_lock():
+    g, me, ops = new_game()
+    k = put(g, real("Shipbreaker Kraken"), me)
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    g._push_self_trigger(k, "monstrous", "x")
+    run(g)
+    assert o.tapped
+    g.begin_turn(ops[0])
+    assert o.tapped
+
+
+def test_showstopping_surprise_face_up_and_damage():
+    g, me, ops = new_game()
+    real_c = creature("Real", "4", 5, 5)
+    px = g._face_down_proxy(real_c, me, "manifest")
+    pm = put(g, px, me)
+    o = put(g, creature("O", "2", 4, 4), ops[0])
+    real("Showstopping Surprise").on_cast_resolve(g, me, [pm])
+    assert pm.name == "Real" and o not in ops[0].battlefield
+
+
+def test_shriekwood_untaps_lands():
+    g, me, ops = new_game()
+    sw = put(g, real("Shriekwood Devourer"), me)
+    sw.summoning_sick = False
+    give_lands(g, me, 3)
+    for pm in me.lands():
+        pm.tapped = True
+    g._declare_attackers(me, [(sw, ops[0])])
+    run(g)
+    assert not any(pm.tapped for pm in me.lands())
+
+
+def test_siege_behemoth_unblocked_damage():
+    g, me, ops = new_game()
+    sb = put(g, real("Siege Behemoth"), me)
+    a = put(g, creature("A", "2", 3, 3), me)
+    assert not a.has("assign_unblocked")
+    sb.attacking = ops[0]
+    assert a.has("assign_unblocked")
+
+
+def test_sigardas_aid_flash_auras():
+    g, me, ops = new_game()
+    put(g, real("Sigarda's Aid"), me)
+    eq = build("Sword", "{2}", "Artifact — Equipment", "Equip {2}")
+    me.hand.append(eq)
+    assert g.flash_granted(eq)
+
+
+def test_sigardas_vanguard_double_strike_different_powers():
+    g, me, ops = new_game()
+    a = put(g, creature("A", "2", 2, 2), me)
+    b = put(g, creature("B", "2", 2, 3), me)
+    c = put(g, creature("C", "3", 3, 3), me)
+    put(g, real("Sigarda's Vanguard"), me)
+    ds = [x for x in (a, b, c) if x.has("double_strike")]
+    assert len(ds) == 2 and c in ds
+
+
+def test_sigardian_zealot_pumps():
+    g, me, ops = new_game()
+    z = put(g, real("Sigardian Zealot"), me)
+    a = put(g, creature("A", "1", 1, 1), me)
+    g.emit("begin_combat", player=me)
+    run(g)
+    assert a.power == 4 and a.has("vigilance")
+
+
+def test_silent_arbiter_one_blocker():
+    g, me, ops = new_game()
+    put(g, real("Silent Arbiter"), ops[0])
+    a1 = put(g, creature("A1", "2", 2, 2), me)
+    a2 = put(g, creature("A2", "2", 2, 2), me)
+    for a in (a1, a2):
+        a.summoning_sick = False
+    b1 = put(g, creature("B1", "2", 2, 2), ops[0])
+    b2 = put(g, creature("B2", "2", 2, 2), ops[0])
+    decl = g._declare_attackers(me, [(a1, ops[0])])
+    g._apply_block_pairs(decl, [(a1, b1), (a1, b2)])
+    assert len(a1.blocked_by) == 1
+
+
+def test_silumgar_shrinks_defenders():
+    g, me, ops = new_game()
+    s = put(g, real("Silumgar, the Drifting Death"), me)
+    s.summoning_sick = False
+    o = put(g, creature("O", "1", 1, 1), ops[0])
+    g._declare_attackers(me, [(s, ops[0])])
+    assert o not in ops[0].battlefield
+
+
+def test_silver_shroud_costume_attaches():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "2", 2, 2), me)
+    sc = put(g, real("Silver Shroud Costume"), me)
+    assert sc.enchanting is c and c.has("shroud")
+
+
+def test_silver_surfer_forces_attacks():
+    g, me, ops = new_game(2)
+    ss = put(g, real("Silver Surfer, Galactus's Herald"), me)
+    o = put(g, creature("O", "2", 3, 3), ops[1])
+    g.active_index = 0
+    g.deal_damage(ss, ops[0], 4, combat=True)
+    run(g)
+    assert getattr(o, "_must_attack_target", None) and o._must_attack_target[1] is ops[0]
+
+
+def test_silverquill_lecturer_demonstrate_creatures():
+    g, me, ops = new_game()
+    put(g, real("Silverquill Lecturer"), me)
+    big = creature("Big", "4", 4, 4)
+    assert cast(g, me, big)
+    assert sum(1 for pm in me.battlefield if pm.name == "Big") == 2
+    assert any(pm.name == "Big" for pm in ops[0].battlefield)
+
+
+def test_single_combat_keeps_one_and_locks_casting():
+    g, me, ops = new_game()
+    for i in range(2):
+        put(g, creature(f"M{i}", "2", 2 + i, 2), me)
+        put(g, creature(f"O{i}", "2", 2 + i, 2), ops[0])
+    real("Single Combat").on_cast_resolve(g, me, [])
+    assert len(me.creatures()) == 1 and len(ops[0].creatures()) == 1
+    c = creature("New", "1", 1, 1)
+    me.hand.append(c)
+    give_lands(g, me, 1)
+    assert not g.cast(me, c)
+
+
+def test_sisay_counts_legendary_colors():
+    g, me, ops = new_game()
+    s = put(g, real("Sisay, Weatherlight Captain"), me)
+    put(g, build("Legend", "{U}{B}", "Legendary Creature — Human", "", 1, 1), me)
+    assert s.power == 4
