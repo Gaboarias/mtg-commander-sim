@@ -618,3 +618,225 @@ def test_peema_energy():
     put(g, creature("Big", "5", 6, 6), me)
     put(g, real("Peema Aether-Seer"), me)
     assert me.energy == 6
+
+
+def test_pendant_of_prosperity_enters_under_opponent():
+    g, me, ops = new_game()
+    pp = put(g, real("Pendant of Prosperity"), me)
+    assert pp in ops[0].battlefield
+
+
+def test_photon_adds_mana():
+    g, me, ops = new_game()
+    ph = put(g, real("Photon, Mighty Marvel"), me)
+    g.deal_damage(ph, ops[0], 2, combat=True)
+    run(g)
+    assert me.mana_pool == 2
+
+
+def test_phyrexian_processor_life_and_minion():
+    g, me, ops = new_game()
+    pp = put(g, real("Phyrexian Processor"), me)
+    assert pp._life_paid == 10 and me.life == 30
+    pp.tapped = False
+    give_lands(g, me, 4)
+    idx = next(i for i, ab in enumerate(pp.card.activated_abilities) if ab.get("tap"))
+    assert g.activate_ability(pp, idx)
+    run(g)
+    tok = next(pm for pm in me.battlefield if pm.name == "Phyrexian Minion")
+    assert (tok.power, tok.toughness) == (10, 10)
+
+
+def test_planar_nexus_types():
+    g, me, ops = new_game()
+    pn = put(g, real("Planar Nexus"), me)
+    assert pn.has_subtype("gate") and pn.has_subtype("desert") and pn.has_subtype("urza's")
+
+
+def test_prismatic_strands_flashback_tap_white():
+    g, me, ops = new_game()
+    ps = real("Prismatic Strands")
+    me.graveyard.append(ps)
+    w = put(g, creature("Wh", "W", 1, 1), me)
+    assert g.play_from_graveyard(me, ps)
+    run(g)
+    assert w.tapped and ps in me.exile
+
+
+def test_pristine_angel_conditional_protection():
+    g, me, ops = new_game()
+    pa = put(g, real("Pristine Angel"), me)
+    bolt = build("Shock", "{R}", "Instant", "Shock deals 2 damage to any target.")
+    g._resolving_card = bolt
+    assert not g.can_target(ops[0], pa)
+    pa.tapped = True
+    assert g.can_target(ops[0], pa)
+    g._resolving_card = None
+
+
+def test_psionic_ritual_replicate_by_tapping_horrors():
+    g, me, ops = new_game()
+    pr = real("Psionic Ritual")
+    h = creature("Hor", "2", 2, 2)
+    h.subtypes = {"Horror"}
+    h = put(g, h, me)
+    ops[0].graveyard.append(build("Bolt", "{R}", "Instant", "Lightning Bolt deals 3 damage to any target."))
+    assert cast(g, me, pr)
+    assert h.tapped and pr._replicate_copies == 1
+
+
+def test_psychic_paper_sets_name_and_type():
+    g, me, ops = new_game()
+    pp = put(g, real("Psychic Paper"), me)
+    c = put(g, creature("Joe", "2", 2, 2), me)
+    elf = creature("Elfo", "G", 1, 1)
+    elf.subtypes = {"Elf"}
+    put(g, elf, me)
+    give_lands(g, me, 2)
+    idx = next(i for i, ab in enumerate(pp.card.activated_abilities) if ab["label"].startswith("Equipar"))
+    assert g.activate_ability(pp, idx)
+    run(g)
+    host = pp.enchanting
+    assert host is not None and host.has_subtype(pp._eq_set_type) and host.name == pp._eq_set_name
+
+
+def test_radiant_flames_converge():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    rf = real("Radiant Flames")
+    rf._colors_spent = ["R", "G", "R"]
+    g._resolving_card = rf
+    rf.on_cast_resolve(g, me, [])
+    assert o not in ops[0].battlefield
+
+
+def test_rain_of_riches_cascade_with_treasure():
+    g, me, ops = new_game()
+    put(g, real("Rain of Riches"), me)
+    me.library = [creature("Casc", "2", 2, 2)] + [land("Forest", [G], basic=True) for _ in range(3)]
+    spell = creature("Big", "4", 4, 4)
+    me.hand.append(spell)
+    give_lands(g, me, 2)
+    assert g.cast(me, spell)
+    run(g)
+    assert any(pm.name == "Casc" for pm in me.battlefield)
+
+
+def test_rakdos_cast_restriction():
+    g, me, ops = new_game()
+    rk = real("Rakdos, Lord of Riots")
+    assert not rk.cast_only_if(g, me)
+    ops[0].life -= 1
+    assert rk.cast_only_if(g, me)
+
+
+def test_rampaging_yao_guai_destroys_artifacts():
+    g, me, ops = new_game()
+    a1 = put(g, build("Rock", "{2}", "Artifact", ""), ops[0])
+    a2 = put(g, build("Rock2", "{3}", "Artifact", ""), ops[0])
+    yg = real("Rampaging Yao Guai")
+    yg._cast_x = 3
+    put(g, yg, me)
+    assert a2 not in ops[0].battlefield and a1 in ops[0].battlefield
+
+
+def test_ravener_forces_attack_on_other_opponent():
+    g, me, ops = new_game(2)
+    o = put(g, creature("O", "2", 4, 4), ops[0])
+    o.summoning_sick = False
+    g.turn = 2
+    g.active_index = 1
+    put(g, real("Ravener"), me)
+    decl = g._declare_attackers(ops[0], [(o, me)])
+    assert o.attacking is ops[1]
+
+
+def test_ravenous_gigantotherium_divides_and_fights():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    rg = put(g, real("Ravenous Gigantotherium"), me)
+    assert o not in ops[0].battlefield and rg.damage == 2
+
+
+def test_ravenous_rotbelly_edict():
+    g, me, ops = new_game()
+    for i in range(2):
+        z = creature(f"Z{i}", "1", 1, 1)
+        z.subtypes = {"Zombie"}
+        put(g, z, me)
+    for i in range(3):
+        put(g, creature(f"O{i}", "1", 2, 2), ops[0])
+    put(g, real("Ravenous Rotbelly"), me)
+    assert len(ops[0].creatures()) == 1
+
+
+def test_raving_dead_halves_life():
+    g, me, ops = new_game()
+    rd = put(g, real("Raving Dead"), me)
+    g.emit("begin_combat", player=me)
+    run(g)
+    assert rd.must_attack and rd._must_attack_target[1] is ops[0]
+    g.deal_damage(rd, ops[0], 2, combat=True)
+    run(g)
+    assert ops[0].life == 19
+
+
+def test_razorfield_ripper_energy_and_reconfigure():
+    g, me, ops = new_game()
+    rr = put(g, real("Razorfield Ripper"), me)
+    rr.summoning_sick = False
+    g._declare_attackers(me, [(rr, ops[0])])
+    assert me.energy == 1 and rr.power == 4
+    c = put(g, creature("Host", "2", 2, 2), me)
+    give_lands(g, me, 2)
+    idx = next(i for i, ab in enumerate(rr.card.activated_abilities) if ab["label"] == "Reconfigurar: anexar")
+    assert g.activate_ability(rr, idx)
+    run(g)
+    assert rr.enchanting is c and not rr.is_creature()
+
+
+def test_reality_scramble_swaps_permanent():
+    g, me, ops = new_game()
+    rk = put(g, build("Rock", "{2}", "Artifact", ""), me)
+    me.library.append(build("Better", "{5}", "Artifact", ""))
+    real("Reality Scramble").on_cast_resolve(g, me, [rk])
+    assert rk not in me.battlefield and any(pm.name == "Better" for pm in me.battlefield)
+
+
+def test_realmbreaker_praetors():
+    g, me, ops = new_game()
+    rb = put(g, real("Realmbreaker, the Invasion Tree"), me)
+    pr = creature("Praetor X", "5", 5, 5)
+    pr.subtypes = {"Phyrexian", "Praetor"}
+    me.library.append(pr)
+    give_lands(g, me, 10)
+    idx = len(rb.card.activated_abilities) - 1
+    assert g.activate_ability(rb, idx)
+    run(g)
+    assert any(pm.name == "Praetor X" for pm in me.battlefield)
+
+
+def test_refuse_damages_spell_controller():
+    g, me, ops = new_game()
+    from engine import StackObject
+    sp = creature("Big", "6", 6, 6)
+    obj = StackObject(ops[0], lambda g: None, source=sp, label="spell:Big")
+    g.stack.append(obj)
+    real("Refuse").on_cast_resolve(g, me, [obj])
+    assert ops[0].life == 34
+
+
+def test_relic_seeker_renowned_tutors():
+    g, me, ops = new_game()
+    rs = put(g, real("Relic Seeker"), me)
+    me.library.append(build("Sword", "{2}", "Artifact — Equipment", "Equip {2}"))
+    g.deal_damage(rs, ops[0], 2, combat=True)
+    run(g)
+    assert any(c.name == "Sword" for c in me.hand)
+
+
+def test_reverse_the_sands_swaps_with_highest():
+    g, me, ops = new_game()
+    me.life = 5
+    real("Reverse the Sands").on_cast_resolve(g, me, [])
+    assert me.life == 40 and ops[0].life == 5
