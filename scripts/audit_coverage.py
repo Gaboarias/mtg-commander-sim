@@ -169,6 +169,7 @@ def audit(db):
     by_tpl = collections.Counter()
     tpl_examples = {}
     vanilla, partial, full = [], [], []
+    bad_by_card = {}
     for name, raw in db.items():
         row = _front(raw)
         if _NON_DECK.search(row.get("type_line") or raw.get("type_line") or ""):
@@ -215,6 +216,8 @@ def audit(db):
                 bad_here.append(ln)
         if not n_here:
             continue
+        if bad_here:
+            bad_by_card[name] = bad_here
         lines_total += n_here
         lines_bad += len(bad_here)
         for ln in bad_here:
@@ -228,7 +231,8 @@ def audit(db):
         else:
             full.append(name)
     return {"lines_total": lines_total, "lines_bad": lines_bad, "by_tpl": by_tpl,
-            "examples": tpl_examples, "vanilla": vanilla, "partial": partial, "full": full}
+            "examples": tpl_examples, "vanilla": vanilla, "partial": partial, "full": full,
+            "bad_by_card": bad_by_card}
 
 
 def write_report(res, path=REPORT, top=150):
@@ -268,7 +272,7 @@ def audit_parallel(db, jobs):
     with mp.get_context("fork").Pool(jobs) as pool:
         parts = pool.map(_audit_chunk, chunks)
     res = {"lines_total": 0, "lines_bad": 0, "by_tpl": collections.Counter(), "examples": {},
-           "vanilla": [], "partial": [], "full": []}
+           "vanilla": [], "partial": [], "full": [], "bad_by_card": {}}
     for r in parts:
         res["lines_total"] += r["lines_total"]
         res["lines_bad"] += r["lines_bad"]
@@ -277,6 +281,7 @@ def audit_parallel(db, jobs):
             res["examples"].setdefault(t, ex)
         for key in ("vanilla", "partial", "full"):
             res[key] += r[key]
+        res["bad_by_card"].update(r["bad_by_card"])
     return res
 
 

@@ -14,10 +14,14 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _MODULES = [
     "carddesc.py", "engine.py", "cards.py", "abilities.py", "cardsdb.py",
     "decklist.py", "mdparse.py", "policy.py", "decks.py", "run.py",
-    "interactive.py",
+    "interactive.py", "cardfx.py",
     "data/preset_cards.json",      # datos reales de las cartas de los presets
     "data/keyword_reminders.json", # recordatorios de habilidades sin implementación
 ]
+
+
+# efectos por línea (cardfx): todos los fx_*.py
+_MODULES += sorted(os.path.basename(p) for p in __import__("glob").glob(os.path.join(_ROOT, "fx_*.py")))
 
 
 class handler(BaseHTTPRequestHandler):

@@ -22317,6 +22317,10 @@ def build_card_from_data(data: dict) -> Card:
                 if n > 0:
                     _target_player_gains(game, ctrl, n)
             c.on_cast_resolve = _tpg
+        # efectos por línea que el parser genérico no cubre (cardfx + fx_*.py)
+        if not data.get("_no_choose"):
+            import cardfx
+            cardfx.apply(c, data)
         return c
     except RecursionError:
         return _vanilla_from_data(data)
