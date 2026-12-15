@@ -5449,8 +5449,8 @@ def _wire_aura(card, oracle):
         bad = True
     card.aura_tap_etb = bool(re.search(
         r"when this aura enters, tap enchanted (?:creature|permanent)", t))
-    card.aura_control = bool(re.search(
-        r"you control enchanted (?:creature|permanent|artifact|land|planeswalker)", t))
+    card.aura_control = bool(re.search(          # por línea: "Enchant creature you control\nEnchanted …" no es control
+        r"(?m)(?:^|\. )you control enchanted (?:creature|permanent|artifact|land|planeswalker)", (oracle or "").lower()))
     if any(getattr(card, f, False) for f in ("aura_no_attack", "aura_no_block",
                                              "aura_no_activate", "aura_no_untap",
                                              "aura_control")):
@@ -9287,11 +9287,11 @@ def _search_library_effect(keep_pred, to_battlefield=False, allow_none=True,
 
 def _explore_effect():
     """Explore: revela el tope; tierra -> mano; si no, +1/+1 al que explora y el
-    humano decide dejarla arriba o mandarla al cementerio (bot: cava si es cara)."""
-    def eff(game, ctrl, perm=None, *_a):
-        if isinstance(perm, list):   # llamado como hechizo: perm llega como targets
-            perm = next((x for x in perm if hasattr(x, "counters")), None)
+    humano decide dejarla arriba o mandarla al cementerio (bot: cava si es cara).
+    Topography Tracker ("instead it explores, then it explores again"): se repite."""
+    def _once(game, ctrl, perm, then):
         if not ctrl.library:
+            then()
             return
         game.emit("explored", player=ctrl, perm=perm)
         top = ctrl.library[-1]                 # ojear el tope
@@ -9299,6 +9299,7 @@ def _explore_effect():
             ctrl.library.pop()
             ctrl.hand.append(top)
             game.log(f"{ctrl.name} explora: {top.name} (tierra) a la mano")
+            then()
             return
         if perm is not None:
             game.add_counters(perm, "+1/+1", 1)
@@ -9311,6 +9312,7 @@ def _explore_effect():
                 game.log(f"{ctrl.name} explora: +1/+1 y {top.name} al cementerio")
             else:
                 game.log(f"{ctrl.name} explora: +1/+1 y deja {top.name} arriba")
+            then()
 
         if ctrl is getattr(game, "interactive_human", None):
             game.pending_choice = {
@@ -9325,6 +9327,17 @@ def _explore_effect():
             }
         else:  # bot: cava (al cementerio) si la carta es cara
             _apply(1 if (top.cost and top.cost.cmc >= 4) else 0)
+
+    def eff(game, ctrl, perm=None, *_a):
+        if isinstance(perm, list):   # llamado como hechizo: perm llega como targets
+            perm = next((x for x in perm if hasattr(x, "counters")), None)
+        n = 2 ** sum(1 for pm in ctrl.battlefield if getattr(pm.card, "explore_twice", False)
+                     and not pm.abilities_off()) if perm is not None and perm.controller is ctrl else 1
+
+        def step(k):
+            if k > 0:
+                _once(game, ctrl, perm, lambda: step(k - 1))
+        step(n)
     return eff
 
 
@@ -22980,6 +22993,8 @@ def _build_card_from_data_impl(data: dict) -> Card:
                     e(game, ctrl)
                 game.log(f"{perm.name}: capítulo {n}")
                 if n >= _mx:
+                    if e:                       # "whenever the final chapter ability of a Saga resolves"
+                        game.emit("saga_final", player=ctrl, perm=perm)
                     game.to_graveyard(perm, "saga completa")
 
             # read ahead: el humano elige el capítulo inicial (los saltados no
