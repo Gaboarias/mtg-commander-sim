@@ -793,8 +793,14 @@ def build_from_pool(pool_names, cache, gc_cards=None, commander=None):
         bracket_reasons = binfo["reasons"]
         bracket_signals = binfo["found"]
     else:
-        est_b, est_lbl = (2, "Base")
+        est_b, est_lbl = (2, "Battlecruiser")
         bracket_reasons, bracket_signals = [], {}
+    if gc is not None:
+        # primero las de identidad conocida dentro de tus colores; y si el mazo apunta a
+        # Clash (3) o menos, sin las de maná rápido permanente (lo llevarían a High-Power)
+        if est_b <= 3:
+            gc_sugs = [x for x in gc_sugs if gc.gc_category(x) != "fast_mana"]
+        gc_sugs.sort(key=lambda x: (gc_cards or {}).get(_norm(x)) is None)
     thr = {2: 1, 3: 4, 4: 7}
     nxt = None
     if est_b in thr:

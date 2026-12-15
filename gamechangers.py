@@ -1,48 +1,66 @@
-"""Lista de 'Game Changers' del sistema de Brackets de Commander (WotC).
+"""Game Changers, lista de baneadas y Brackets de Commander (WotC).
 
-IMPORTANTE: esta es una lista CURADA de cartas que sabemos que estan (o han
-estado) en la lista oficial de Game Changers. La lista oficial la mantiene y
-actualiza Wizards; verificala/completala contra la fuente oficial. Editar aca.
-
-Uso: detectar cuantos Game Changers trae un deck para estimar su bracket.
-Brackets (WotC): 1 Exhibicion · 2 Base · 3 Mejorado · 4 Optimizado · 5 cEDH.
+Fuente: anuncios oficiales del 14 de diciembre de 2026 ("Commander Banned and
+Restricted Announcement" y "Commander Brackets Beta Update"). Griselbrand y Sylvan
+Primordial salen de la lista de baneadas y entran a Game Changers; la lista de Game
+Changers queda en 59 cartas sorteadas en 5 categorías; los brackets pasan a
+1 Exhibition · 2 Battlecruiser · 3 Clash · 4 High-Power · 5 Unlimited.
+Al próximo anuncio oficial: actualizar este archivo (y RULES_DATE).
 """
 from __future__ import annotations
 
 import re
 
-# Nombres tal como aparecen en Scryfall. Curada; ampliable.
-GAME_CHANGERS_RAW = [
-    # Ventaja de cartas / motores
-    "Rhystic Study", "Mystic Remora", "Necropotence", "Smothering Tithe",
-    "Consecrated Sphinx", "The One Ring", "Sylvan Library",
-    # Contramagia / proteccion gratis
-    "Mana Drain", "Fierce Guardianship", "Deflecting Swat", "Jeska's Will",
-    # Tutores
-    "Demonic Tutor", "Vampiric Tutor", "Imperial Seal", "Grim Tutor",
-    "Enlightened Tutor", "Mystical Tutor", "Worldly Tutor", "Tainted Pact",
-    "Gamble", "Grand Abolisher",
-    # Combos / win-cons / bombas
-    "Thassa's Oracle", "Demonic Consultation", "Underworld Breach",
-    "Ad Nauseam", "Bolas's Citadel", "Coalition Victory", "Expropriate",
-    "Cyclonic Rift",
-    # Mana / aceleracion explosiva
-    "Jeweled Lotus", "Mana Vault", "Grim Monolith", "Chrome Mox", "Mox Diamond",
-    "Mishra's Workshop", "Ancient Tomb", "Gaea's Cradle", "Serra's Sanctum",
-    "Lion's Eye Diamond",
-    # Robo/negacion de recursos y stax
-    "Hullbreacher", "Notion Thief", "Opposition Agent", "Drannith Magistrate",
-    "Grand Arbiter Augustin IV", "Trinisphere", "Winter Orb", "Stasis",
-    "Aura Shards",
-    # Comandantes/piezas de alto impacto
-    "Kinnan, Bonder Prodigy", "Urza, Lord High Artificer", "Winota, Joiner of Forces",
-    "Yuriko, the Tiger's Shadow", "Najeela, the Blade-Blossom", "Tergrid, God of Fright",
-    "Nadu, Winged Wisdom", "Gilded Drake",
-    # Otros de la lista oficial que faltaban
-    "Mana Crypt", "Crop Rotation", "Fastbond", "Field of the Dead", "Food Chain",
-    "Glacial Chasm", "Humility", "Intuition", "Panoptic Mirror",
-    "Survival of the Fittest", "The Tabernacle at Pendrell Vale",
-]
+RULES_DATE = "2026-12-14"
+
+# Lista oficial de Game Changers por categoría (59 cartas). Una carta puede estar
+# en una sola categoría (Tainted Pact figura como tutor; WotC aclara que también
+# es pieza de combo).
+GAME_CHANGERS_BY_CATEGORY = {
+    "disruption": [
+        "Aura Shards", "Braids, Cabal Minion", "Cyclonic Rift", "Drannith Magistrate", "Farewell",
+        "Fierce Guardianship", "Force of Will", "Glacial Chasm", "Grand Arbiter Augustin IV",
+        "Humility", "Narset, Parter of Veils", "Notion Thief", "Opposition Agent",
+        "Orcish Bowmasters", "Teferi's Protection", "Tergrid, God of Fright",
+        "The Tabernacle at Pendrell Vale",
+    ],
+    "tutors": [
+        "Crop Rotation", "Demonic Consultation", "Demonic Tutor", "Enlightened Tutor", "Entomb",
+        "Gamble", "Gifts Ungiven", "Imperial Seal", "Intuition", "Mystical Tutor",
+        "Natural Order", "Survival of the Fittest", "Tainted Pact", "Vampiric Tutor",
+        "Worldly Tutor",
+    ],
+    "resource_advantage": [
+        "Bolas's Citadel", "Field of the Dead", "Griselbrand", "Jeska's Will", "Mana Drain",
+        "Necropotence", "Rhystic Study", "Seedborn Muse", "Smothering Tithe",
+        "Sylvan Primordial", "The One Ring",
+    ],
+    "fast_mana": [   # "Permanent Fast Mana": prohibida en Bracket 3; hasta 3 en Bracket 4
+        "Ancient Tomb", "Chrome Mox", "Gaea's Cradle", "Gemstone Caverns", "Grim Monolith",
+        "Lion's Eye Diamond", "Mana Vault", "Mishra's Workshop", "Mox Amber", "Mox Diamond",
+        "Mox Opal", "Serra's Sanctum",
+    ],
+    "combo": [
+        "Ad Nauseam", "Displacer Kitten", "Thassa's Oracle", "Underworld Breach",
+    ],
+}
+
+CATEGORY_LABELS = {
+    "disruption": "Disrupción",
+    "tutors": "Tutores",
+    "resource_advantage": "Ventaja de recursos",
+    "fast_mana": "Maná rápido permanente",
+    "combo": "Piezas de combo",
+}
+
+GAME_CHANGERS_RAW = [n for ns in GAME_CHANGERS_BY_CATEGORY.values() for n in ns]
+
+# Legalidad en Commander que cambió y que Scryfall puede tardar en reflejar
+# (nombre -> "legal" | "banned"). Se aplica sobre lo que diga Scryfall.
+LEGALITY_OVERRIDES = {
+    "Griselbrand": "legal",          # desbaneada el 2026-12-14
+    "Sylvan Primordial": "legal",    # desbaneada el 2026-12-14
+}
 
 # --------------------------------------------------------------------------- #
 # Pilares del sistema de brackets (además de los Game Changers).
@@ -130,105 +148,138 @@ def _found_in(names, table):
     return out
 
 
+GC_FAST_MANA = _mkset(GAME_CHANGERS_BY_CATEGORY["fast_mana"])
+_GC_CATEGORY = {_norm(n): k for k, ns in GAME_CHANGERS_BY_CATEGORY.items() for n in ns}
+_LEGALITY = {_norm(k): v for k, v in LEGALITY_OVERRIDES.items()}
+
+
+def gc_category(name):
+    """Categoría oficial del Game Changer (o None)."""
+    return _GC_CATEGORY.get(_norm(name))
+
+
+def legality_override(name):
+    """'legal' / 'banned' si el anuncio oficial cambió su estado; si no, None."""
+    return _LEGALITY.get(_norm(name))
+
+
 def bracket_hint(gc_count):
-    """Estimacion GRUESA del bracket SÓLO por cantidad de Game Changers.
-    Se mantiene por compatibilidad; para una estimación real usá
-    estimate_bracket(names), que mira todos los pilares del sistema."""
+    """Estimación GRUESA sólo por cantidad de Game Changers (compatibilidad); la
+    estimación real es estimate_bracket(names)."""
     if gc_count == 0:
-        return 2, "Base (sin Game Changers)"
+        return 2, _LABELS[2]
     if gc_count <= 3:
-        return 3, "Mejorado (pocos Game Changers)"
+        return 3, _LABELS[3]
     if gc_count <= 6:
-        return 4, "Optimizado (varios Game Changers)"
-    return 5, "cEDH (muchos Game Changers)"
+        return 4, _LABELS[4]
+    return 5, _LABELS[5]
+
+
+def two_card_combos(names):
+    """Combos de DOS cartas completos en el mazo (base curada de combos.py)."""
+    try:
+        import combos
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        found = combos.detect(list(names)).get("included") or []
+    except Exception:  # noqa: BLE001
+        return []
+    return [c for c in found if len(c.get("cards") or ()) == 2]
 
 
 def scan(names):
-    """Detecta qué pilares del sistema de brackets están presentes en `names`.
-    Devuelve un dict con las listas de cartas encontradas por categoría."""
+    """Detecta qué pilares del sistema de brackets están presentes en `names`."""
+    gcs = find_in(names)
     return {
-        "game_changers": find_in(names),
+        "game_changers": gcs,
+        "gc_fast_mana": [n for n in gcs if _norm(n) in GC_FAST_MANA],
         "mass_land_denial": _found_in(names, MASS_LAND_DENIAL),
         "extra_turns": _found_in(names, EXTRA_TURNS),
         "tutors": _found_in(names, TUTORS),
         "fast_mana": _found_in(names, FAST_MANA),
+        "two_card_combos": [" + ".join(c["cards"]) for c in two_card_combos(names)],
     }
 
 
 _LABELS = {
-    1: "Exhibición",
-    2: "Base",
-    3: "Mejorado",
-    4: "Optimizado",
-    5: "cEDH",
+    1: "Exhibition",
+    2: "Battlecruiser",
+    3: "Clash",
+    4: "High-Power",
+    5: "Unlimited",
 }
 
 
 def estimate_bracket(names):
-    """Estimación de bracket alineada a los pilares de WotC.
+    """Bracket MÍNIMO cuyas expectativas cumple el mazo (reglas del 2026-12-14):
 
-    Mira, además de los Game Changers: negación masiva de tierras, turnos extra
-    (sobre todo encadenados), densidad de tutores y aceleración explosiva.
-    Devuelve (bracket:int, label:str, info:dict) donde info trae las cartas que
-    dispararon cada señal y los motivos legibles.
-    """
+    - 1 Exhibition / 2 Battlecruiser: sin Game Changers, sin intención de más de un
+      turno extra, sin combos de dos cartas, sin negación masiva de tierras. (1 se
+      distingue por tema, no por cartas: se estima 2.)
+    - 3 Clash: hasta 3 Game Changers, ninguno de "Permanent Fast Mana", sin combos de
+      dos cartas, sin más de un turno extra, sin negación masiva de tierras.
+    - 4 High-Power: hasta 6 Game Changers (hasta 3 de maná rápido permanente), sin
+      negación masiva de tierras.
+    - 5 Unlimited: sin restricciones.
+
+    Devuelve (bracket:int, label:str, info:dict) con las cartas que dispararon cada
+    señal y los motivos legibles."""
     s = scan(names)
     n_gc = len(s["game_changers"])
+    n_gfm = len(s["gc_fast_mana"])
     n_mld = len(s["mass_land_denial"])
     n_turns = len(s["extra_turns"])
     n_tutors = len(s["tutors"])
-    n_fast = len(s["fast_mana"])
+    n_combo = len(s["two_card_combos"])
+
+    why5, why4, why3 = [], [], []
+    if n_mld:
+        why5.append("negación masiva de tierras (" + ", ".join(s["mass_land_denial"]) + ")")
+    if n_gc > 6:
+        why5.append(f"{n_gc} Game Changers (más de 6)")
+    if n_gfm > 3:
+        why5.append(f"{n_gfm} Game Changers de maná rápido (más de 3)")
+    if n_gc > 3:
+        why4.append(f"{n_gc} Game Changers (más de 3)")
+    if n_gfm:
+        why4.append("Game Changers de maná rápido permanente (" + ", ".join(s["gc_fast_mana"]) + ")")
+    if n_combo:
+        why4.append("combos de dos cartas (" + "; ".join(s["two_card_combos"]) + ")")
+    if n_turns > 1:
+        why4.append(f"{n_turns} cartas de turno extra (intención de más de un turno extra)")
+    if n_gc:
+        why3.append(f"{n_gc} Game Changer" + ("s" if n_gc > 1 else ""))
 
     reasons = []
-
-    # --- Señales de bracket 4/5 (no permitidas en 1-3 por las reglas de WotC) ---
-    # Negación masiva de tierras y turnos extra ENCADENADOS empujan a Optimizado.
-    hard_signals = []
-    if n_mld:
-        hard_signals.append("negación masiva de tierras")
-    if n_turns >= 2:
-        hard_signals.append("turnos extra encadenados")
-    if n_gc >= 4:
-        hard_signals.append(f"{n_gc} Game Changers")
-
-    # cEDH: combinación de mucho fast mana + tutores + game changers.
-    cedh = n_gc >= 4 and n_fast >= 3 and n_tutors >= 3
-
-    if cedh:
+    if why5:
         bracket = 5
-        reasons.append("Muchos Game Changers + aceleración y tutores densos (perfil cEDH).")
-    elif hard_signals:
+        reasons.append("Unlimited por: " + ", ".join(why5) + ".")
+    elif why4:
         bracket = 4
-        reasons.append("Optimizado por: " + ", ".join(hard_signals) + ".")
+        reasons.append("High-Power por: " + ", ".join(why4) + ".")
+    elif why3:
+        bracket = 3
+        reasons.append("Clash por: " + ", ".join(why3) + ".")
     else:
-        # --- Señales de bracket 3 (Mejorado) ---
-        soft = []
-        if n_gc >= 1:
-            soft.append(f"{n_gc} Game Changer" + ("s" if n_gc > 1 else ""))
-        if n_turns == 1:
-            soft.append("un hechizo de turno extra")
-        if n_tutors >= 3:
-            soft.append(f"{n_tutors} tutores")
-        if n_fast >= 3:
-            soft.append(f"{n_fast} piezas de fast mana")
-        if soft:
-            bracket = 3
-            reasons.append("Mejorado por: " + ", ".join(soft) + ".")
-        else:
-            bracket = 2
-            reasons.append("Sin Game Changers ni combos/negación de recursos "
-                           "de alto impacto: perfil Base.")
+        bracket = 2
+        reasons.append("Sin Game Changers, combos de dos cartas, turnos extra encadenados ni "
+                       "negación masiva de tierras: Battlecruiser (o Exhibition si es temático).")
 
     # matices informativos (no cambian el bracket)
-    if bracket <= 3 and 1 <= n_tutors <= 2:
+    if n_turns == 1 and bracket <= 3:
+        reasons.append("Tiene una carta de turno extra (permitido: no hay intención de más de uno).")
+    if n_tutors and bracket <= 3:
         reasons.append(f"Tiene {n_tutors} tutor" + ("es" if n_tutors > 1 else "") +
-                       " (pocos; no sube el bracket).")
+                       " fuera de la lista de Game Changers (no sube el bracket).")
 
     label = _LABELS[bracket]
     info = {
-        "counts": {"game_changers": n_gc, "mass_land_denial": n_mld,
-                   "extra_turns": n_turns, "tutors": n_tutors, "fast_mana": n_fast},
+        "counts": {"game_changers": n_gc, "gc_fast_mana": n_gfm, "mass_land_denial": n_mld,
+                   "extra_turns": n_turns, "tutors": n_tutors, "two_card_combos": n_combo,
+                   "fast_mana": len(s["fast_mana"])},
         "found": s,
         "reasons": reasons,
+        "rules_date": RULES_DATE,
     }
     return bracket, label, info

@@ -169,6 +169,9 @@ def resolve_decklist(text):
 
     def _attach_price_legal(row, name, qty):
         price, legal = _price_legal(fetch(name)) if fetch else (None, True)
+        _ov = gamechangers.legality_override(name)     # anuncio oficial más nuevo que Scryfall
+        if _ov is not None:
+            legal = _ov == "legal"
         row["price"] = price
         row["legal"] = legal
         return price

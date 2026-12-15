@@ -2071,32 +2071,53 @@ def test_build_from_pool_suggests_commander_and_bracket():
 
 
 def test_estimate_bracket_reads_all_pillars():
+    """Reglas de brackets del 2026-12-14 (Commander Brackets Beta Update)."""
     import gamechangers as gc
 
-    # Base: sin señales de alto impacto (Sol Ring NO cuenta como fast mana)
+    # Battlecruiser: sin señales (Sol Ring NO es Game Changer)
     b, lbl, info = gc.estimate_bracket(["Krenko, Mob Boss", "Goblin Chieftain",
                                         "Sol Ring", "Lightning Bolt"])
-    assert b == 2 and lbl == "Base"
-    assert info["counts"]["fast_mana"] == 0
+    assert b == 2 and lbl == "Battlecruiser"
+    assert info["counts"]["game_changers"] == 0
 
-    # Un solo Game Changer -> Mejorado (3)
-    b, _lbl, _i = gc.estimate_bracket(["Rhystic Study", "Sol Ring"])
-    assert b == 3
+    # Hasta 3 Game Changers (ninguno de maná rápido) -> Clash (3)
+    b, lbl, _i = gc.estimate_bracket(["Rhystic Study", "Sol Ring", "Entomb", "Griselbrand"])
+    assert b == 3 and lbl == "Clash"
 
-    # Negación masiva de tierras empuja a Optimizado (4) sin ningún GC
-    b, _lbl, info = gc.estimate_bracket(["Armageddon", "Lightning Bolt"])
-    assert b == 4 and info["counts"]["mass_land_denial"] == 1
+    # Un Game Changer de "Permanent Fast Mana" ya no entra en Clash -> High-Power (4)
+    b, lbl, info = gc.estimate_bracket(["Mox Opal"])
+    assert b == 4 and lbl == "High-Power" and info["counts"]["gc_fast_mana"] == 1
 
-    # Turnos extra encadenados (>=2) -> Optimizado (4)
-    b, _lbl, _i = gc.estimate_bracket(["Time Warp", "Temporal Manipulation"])
-    assert b == 4
+    # Combo de dos cartas -> High-Power (4) (Clash ya no los permite)
+    b, _lbl, info = gc.estimate_bracket(["Thassa's Oracle", "Demonic Consultation"])
+    assert b == 4 and info["counts"]["two_card_combos"] == 1
 
-    # Muchos GC + fast mana + tutores -> cEDH (5)
-    b, _lbl, _i = gc.estimate_bracket([
-        "Rhystic Study", "Mana Drain", "Fierce Guardianship", "Cyclonic Rift",
-        "Mana Crypt", "Mana Vault", "Chrome Mox",
-        "Demonic Tutor", "Vampiric Tutor", "Imperial Seal"])
-    assert b == 5
+    # Más de una carta de turno extra -> High-Power (4); una sola no sube
+    assert gc.estimate_bracket(["Time Warp", "Temporal Manipulation"])[0] == 4
+    assert gc.estimate_bracket(["Time Warp"])[0] == 2
+
+    # Negación masiva de tierras: no se espera hasta Unlimited (5)
+    b, lbl, info = gc.estimate_bracket(["Armageddon", "Lightning Bolt"])
+    assert b == 5 and lbl == "Unlimited" and info["counts"]["mass_land_denial"] == 1
+
+    # Más de 6 Game Changers o más de 3 de maná rápido -> Unlimited (5)
+    assert gc.estimate_bracket(["Rhystic Study", "Mana Drain", "Fierce Guardianship", "Cyclonic Rift",
+                                "Demonic Tutor", "Vampiric Tutor", "Imperial Seal"])[0] == 5
+    assert gc.estimate_bracket(["Mana Vault", "Chrome Mox", "Mox Diamond", "Ancient Tomb"])[0] == 5
+    assert gc.estimate_bracket(["Mana Vault", "Chrome Mox", "Mox Diamond"])[0] == 4
+
+
+def test_game_changers_official_list_2026_12_14():
+    import gamechangers as gc
+    assert len(gc.GAME_CHANGERS_RAW) == 59 == len(set(gc.GAME_CHANGERS_RAW))
+    for added in ("Griselbrand", "Sylvan Primordial", "Entomb", "Demonic Consultation", "Tainted Pact",
+                  "Displacer Kitten", "Mana Drain", "Mox Opal", "Mox Amber", "Gemstone Caverns"):
+        assert gc.is_game_changer(added), added
+    for removed in ("Biorhythm", "Coalition Victory", "Consecrated Sphinx", "Panoptic Mirror"):
+        assert not gc.is_game_changer(removed), removed
+    assert gc.gc_category("Mox Opal") == "fast_mana" and gc.gc_category("Entomb") == "tutors"
+    assert gc.legality_override("Griselbrand") == "legal"
+    assert gc.legality_override("Sylvan Primordial") == "legal"
 
 
 def test_cut_candidates_flag_low_impact_cards():

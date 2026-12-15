@@ -1637,6 +1637,8 @@ export default function DeckPage() {
               {resolved.bracket_signals && (
                 <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
                   {([
+                    ["gc_fast_mana", "GC de maná rápido"],
+                    ["two_card_combos", "Combos de 2 cartas"],
                     ["mass_land_denial", "Negación de tierras"],
                     ["extra_turns", "Turnos extra"],
                     ["tutors", "Tutores"],
@@ -1655,10 +1657,11 @@ export default function DeckPage() {
             </div>
           </div>
           <p className="muted" style={{ marginTop: 12, fontSize: ".8rem" }}>
-            La estimación mira los pilares del sistema de brackets de WotC: Game
-            Changers, negación masiva de tierras, turnos extra encadenados, densidad de
-            tutores y fast mana. Nuestra lista es una selección de la oficial (que
-            cambia); tomalo como guía, no como veredicto.
+            Brackets y Game Changers oficiales de WotC al 14/12/2026: 1 Exhibition ·
+            2 Battlecruiser · 3 Clash (hasta 3 Game Changers, ninguno de maná rápido, sin
+            combos de 2 cartas) · 4 High-Power (hasta 6, máx. 3 de maná rápido) · 5
+            Unlimited. La negación masiva de tierras solo entra en Unlimited y más de un
+            turno extra recién desde High-Power. Es una guía: el bracket se acuerda con la mesa.
           </p>
         </div>
       )}
