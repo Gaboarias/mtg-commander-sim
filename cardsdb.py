@@ -6881,10 +6881,14 @@ def _choose_tgts(game, ctrl, cands, n, prompt, fn, a=(), allow_none=True):
 
 
 def _pm_cols(pm):
-    """Colores de un permanente (por los símbolos de su coste)."""
+    """Colores de un permanente (por los símbolos de su coste, más los agregados mientras está
+    en el campo: "they're black Zombies in addition to their other colors")."""
     out = set()
     for pp in (getattr(pm.card.cost, "pips", None) or ()):
         out |= set(str(pp).upper()) & set("WUBRG")
+    _xc = pm.card.__dict__.get("_bf_add_colors")
+    if _xc and pm.card.__dict__.get("_zone") == "battlefield":
+        out |= set(_xc)
     return out
 
 

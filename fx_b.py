@@ -2883,7 +2883,7 @@ def _ghouls_night_out(card, data, text, m):
                 if pm is None:
                     continue
                 pm.added_subtypes.add("Zombie")
-                pm._extra_colors = {"B"}
+                pm.card.__dict__["_bf_add_colors"] = {"B"}   # negras además de sus otros colores
                 _decayed(game, pm)
         _seq([p for p in game.players if not p.lost], step, done)
     card.on_cast_resolve = eff
@@ -3097,7 +3097,7 @@ def _graywaters_fixer(card, data, text, m):
             tok.temp_keywords.add("haste")
             tok.summoning_sick = False
             tok.must_attack = True
-            tok._must_attack_player = o
+            tok._forced_def = (game.turn, o)   # "attacks THAT opponent this turn if able"
             game.delayed_end.append(lambda g, _t=tok: (g.to_graveyard(_t, "encore")
                                                      if _t in _t.controller.battlefield else None))
         game.log(f"{ctrl.name}: encore de {c.name}")

@@ -1548,7 +1548,10 @@ def _cacophony(card, data, text, m):
         if subject is None or subject.controller is not perm.controller or "enchantment" not in subject.card.types:
             return
         _animate_eot(g, perm, 6, 6, ("menace", "deathtouch"), ("Nightmare", "God"))
-        g.log(f"{perm.name} se vuelve una criatura 6/6 hasta el fin del turno")
+        # "becomes a LEGENDARY 6/6 …" mientras siga siendo ese permanente, hasta el fin del turno
+        perm.card.legendary_if = (lambda _pm=perm, _t=g.turn: _pm.game is not None and _pm.game.turn == _t
+                                  and _pm in _pm.controller.battlefield)
+        g.log(f"{perm.name} se vuelve una criatura legendaria 6/6 hasta el fin del turno")
     _add_trig(card, "etb", _etb)
 
 

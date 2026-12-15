@@ -492,3 +492,61 @@ def test_switch_target_creature_twice_cancels():
     g.switch_pt(b2)
     g.switch_pt(b2)
     assert (b2.power, b2.toughness) == (1, 4)
+
+
+# --------------------------------------------------------------------------- #
+# 11. Cacophony Unleashed: legendaria mientras está animada
+# 12. Ghouls' Night Out: Zombies NEGROS además de sus otros colores
+# --------------------------------------------------------------------------- #
+
+def test_cacophony_unleashed_is_legendary_while_animated():
+    g, me, ops = new_game()
+    cu = put(g, real("Cacophony Unleashed"), me)
+    assert cu.is_creature() and (cu.power, cu.toughness) == (6, 6)
+    assert cu.card.is_legendary()
+    assert cu.has_subtype("God") and cu.has("menace") and cu.has("deathtouch")
+    g.turn += 1                                     # fin del turno: deja de ser legendaria
+    assert not cu.card.is_legendary() and (cu.power, cu.toughness) == (0, 0)
+
+
+def test_ghouls_night_out_makes_black_zombies():
+    from engine import _obj_colors
+    g, me, ops = new_game()
+    gw = bear("GreenThing")                         # {1}{G}
+    ops[0].graveyard.append(gw)
+    gno = real("Ghouls' Night Out")
+    me.hand.append(gno)
+    give_lands(g, me, 5, (B,))
+    assert g.cast(me, gno)
+    run(g)
+    pm = next(p for p in me.battlefield if p.card is gw)
+    assert pm.has_subtype("Zombie")
+    assert _obj_colors(pm.card) == {"G", "B"}
+    assert cardsdb._pm_cols(pm) == {"G", "B"}
+    g.to_graveyard(pm, "test")                      # fuera del campo vuelve a ser solo verde
+    run(g)
+    assert _obj_colors(gw) == {"G"}
+
+
+# --------------------------------------------------------------------------- #
+# 13. Graywater's Fixer: cada ficha de encore ataca al rival que le tocó
+# --------------------------------------------------------------------------- #
+
+def test_graywaters_fixer_encore_tokens_attack_assigned_opponent():
+    g, me, ops = new_game(n_opp=2)
+    put(g, real("Graywater's Fixer"), me)
+    rogue = creature("Outlaw Rogue", "2B", 3, 3, subtypes=("Rogue",))
+    me.graveyard.append(rogue)
+    g.sba()
+    give_lands(g, me, 3, (B,))
+    g.active_index = g.players.index(me)
+    assert g.activate_gy_ability(me, rogue, 0)
+    run(g)
+    toks = [pm for pm in me.battlefield if pm.is_token and pm.name == "Outlaw Rogue"]
+    assert len(toks) == 2
+    want = {id(t): t._forced_def[1] for t in toks}
+    assert {want[id(t)] for t in toks} == set(ops)
+    # el bot quiere mandarlas todas al mismo rival: cada una va al suyo
+    decl = g._declare_attackers(me, [(t, ops[0]) for t in toks])
+    assert len(decl) == 2
+    assert {id(t): t.attacking for t in toks} == want

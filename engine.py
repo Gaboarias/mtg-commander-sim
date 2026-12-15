@@ -81,6 +81,14 @@ def _obj_card(src):
 def _obj_colors(card) -> set:
     if card is None:
         return set()
+    _xc = getattr(card, "__dict__", {}).get("_bf_add_colors")
+    if _xc and card.__dict__.get("_zone") == "battlefield":
+        # "… in addition to its other colors" mientras es ESE permanente (se borra al re-entrar)
+        return _obj_colors_base(card) | set(_xc)
+    return _obj_colors_base(card)
+
+
+def _obj_colors_base(card) -> set:
     cols = getattr(card, "colors", None)
     if cols:
         return set(cols)
@@ -321,7 +329,10 @@ class Card:
         return "creature" in self.types
 
     def is_legendary(self) -> bool:
-        return "legendary" in self.supertypes
+        if "legendary" in self.supertypes:
+            return True
+        _lg = self.__dict__.get("legendary_if")  # "becomes a legendary … until end of turn"
+        return bool(_lg is not None and _lg())
 
 
 # --------------------------------------------------------------------------- #
@@ -3674,6 +3685,7 @@ class Game:
         player.battlefield.append(perm)
         _zstamp((card, getattr(card, "_real", None)) + tuple(getattr(card, "_extra_cards", None) or ()),
                 "battlefield")
+        card.__dict__.pop("_bf_add_colors", None)   # objeto nuevo: no hereda colores agregados
         if perm.enchanting is not None:          # entra ya anexada: también "becomes attached"
             self._emit_attached(perm, perm.enchanting)
         if perm.counters and self.listens("counters_put"):   # entrar con contadores = "ponerlos"
