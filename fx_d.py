@@ -208,23 +208,12 @@ def _reclaim(game, pm, back):
 
 def _until_next_turn(game, who, undo):
     """Deshace `undo(game)` al empezar el próximo turno de `who`."""
-    state = {"done": False}
-
-    def fn(g, **kw):
-        if kw.get("player") is who and not state["done"]:
-            state["done"] = True
-            undo(g)
-    game.add_temp_trigger("upkeep", fn, who, until="next_turn", label="hasta tu próximo turno")
+    who.__dict__.setdefault("_at_turn_start", []).append(undo)
 
 
 def _until_end_of_next_turn(game, who, undo):
-    """Deshace `undo(game)` en la limpieza del PRÓXIMO turno de `who`."""
-    start = game.turn
-
-    def fn(g, **kw):
-        if kw.get("player") is who and g.turn != start:
-            g.delayed_end.append(lambda gg: undo(gg))
-    game.add_temp_trigger("upkeep", fn, who, until="next_turn", label="hasta el fin de tu próximo turno")
+    """Deshace `undo(game)` al final del PRÓXIMO turno de `who`."""
+    who.__dict__.setdefault("_at_turn_start", []).append(lambda g: g.delayed_end.append(undo))
 
 
 def _monarch(game):

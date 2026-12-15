@@ -113,7 +113,7 @@ def test_blazing_archon_and_angelic_arbiter():
     put(g, real("Blazing Archon"), me)
     a = cr(g, ops[0], "A", 3, 3)
     dec = attack(g, ops[0], [(a, me)])
-    assert dec == []
+    assert dec == [a] and a.attacking is ops[1]        # el bot ataca a otro rival legal
     g2, me2, ops2 = new_game()
     put(g2, real("Angelic Arbiter"), me2)
     b = cr(g2, ops2[0], "B", 3, 3)
@@ -134,9 +134,10 @@ def test_port_razer_cant_attack_same_player_twice():
     pr.tapped = False
     pr.attacking = None
     dec = attack(g, me, [(pr, ops[0])])
-    assert dec == []
-    dec = attack(g, me, [(pr, ops[1])])
-    assert dec == [pr]
+    assert dec == [pr] and pr.attacking is ops[1]       # ya atacó a ops[0]: va contra ops[1]
+    pr.tapped = False
+    pr.attacking = None
+    assert attack(g, me, [(pr, ops[0])]) == []           # ya atacó a los dos
 
 
 def test_nils_attack_tax_by_counters():
@@ -734,3 +735,35 @@ def test_athreos_returns_coin_creature():
     g.destroy(v)
     run(g)
     assert any(x.name == "V" for x in me.battlefield)
+
+
+def test_treasure_nabber_returns_after_next_turn():
+    g, me, ops = new_game()
+    put(g, real("Treasure Nabber"), me)
+    from engine import Card
+    rock = Card(name="Rock", types={"artifact"}, cost=parse_cost("2"), produces=lambda pm, pl: {"C": 1})
+    rk = put(g, rock, ops[0])
+    g.active_index = 1
+    ops[0].pay(Cost(1, ()))
+    run(g)
+    assert rk.controller is me
+    g.turn += 1
+    g.active_index = 0
+    g.begin_turn(me)
+    run(g)
+    g.end_turn(me)
+    assert rk.controller is ops[0]
+
+
+def test_kros_goad_and_trample_until_next_turn():
+    g, me, ops = new_game()
+    kr = put(g, real("Kros, Defense Contractor"), me)
+    v = cr(g, ops[0], "V", 3, 3)
+    g.emit("upkeep", player=me)
+    run(g)
+    assert v.counters.get("shield") == 1 and v.goaded and v.tapped and v.has("trample")
+    me.battlefield.remove(kr)                    # sin Kros no se vuelve a disparar en la mantención
+    g.turn += 2
+    g.active_index = 0
+    g.begin_turn(me)
+    assert not v.has("trample")

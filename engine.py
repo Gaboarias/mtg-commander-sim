@@ -7805,9 +7805,9 @@ class Game:
                 if not alts:
                     continue
                 if not (d in alts):
-                    if not (_must or _gd):
-                        continue                 # ataque ilegal elegido: no ataca
-                    d = min(alts, key=lambda o: o.life)
+                    if not (_must or _gd) and (p is getattr(self, "interactive_human", None) or _forbid(pm, d)):
+                        continue                 # ataque ilegal elegido (humano / restricción previa): no ataca
+                    d = min(alts, key=lambda o: o.life)   # bot / obligada: a un defensor legal
             _acc.append((pm, d))
         attackers = _acc
         # Ghostly Prison / Propaganda: pagar {N} por cada criatura que ataca a ese jugador
@@ -8538,6 +8538,8 @@ class Game:
                         _pm._until_next_revert = None
                         _rv(self, _pm)
         self._expire_temp("next_turn", p)
+        for _fn in p.__dict__.pop("_at_turn_start", None) or ():
+            _fn(self)                            # efectos "until your next turn" (genérico)
         p.__dict__.pop("_flash_grant", None)
         p.__dict__.pop("_enter_counter_until", None)
         p.__dict__.pop("_attack_life_tax", None)
