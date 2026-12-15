@@ -351,7 +351,7 @@ def test_copy_ability_on_stack_keeps_x():
     cr = put(g, real("Crypt Rats"), me)
     give_lands(g, me, 2, (B,))
     o0 = ops[0].life
-    g._after_stack_push = lambda ctrl, obj: True        # dejarla en la pila (ventana de respuesta)
+    g._after_stack_push = lambda *a, **k: True          # dejarla en la pila (ventana de respuesta)
     assert g.activate_ability(cr, 0, x=2)
     obj = next(o for o in g.stack if o.kind == "ability")
     g.copy_ability_on_stack(obj, me)
@@ -577,3 +577,59 @@ def test_warring_triad_bot_targets_itself():
     assert g.activate_ability(wt, 0)
     run(g)
     assert me.mana_pool == 1
+
+
+# --------------------------------------------------------------------------- #
+# 15. Sudden Substitution: el hechizo robado conserva sus reglas (buyback, X, objetivos nuevos)
+# --------------------------------------------------------------------------- #
+
+def _hold_stack(g):
+    g._after_stack_push = lambda *a, **k: True       # ventana de respuesta: queda en la pila
+
+
+def test_sudden_substitution_stolen_spell_keeps_buyback():
+    g, me, ops = new_game()
+    o = ops[0]
+    mine = put(g, bear("MyBear"), me)
+    theirs = put(g, bear("TheirBear", p=3, t=3), o)
+    cap = real("Capsize")
+    cap.__dict__["_owner_pl"] = o                    # dueño (lo pone el mazo en una partida real)
+    o.hand.append(cap)
+    give_lands(g, o, 6, (U,))
+    give_lands(g, me, 4, (U,))
+    _hold_stack(g)
+    assert g.cast(o, cap, targets=[mine])            # paga buyback (puede: 6 maná)
+    assert cap._buyback_used
+    obj = next(x for x in g.stack if x.source is cap)
+    ss = real("Sudden Substitution")
+    me.hand.append(ss)
+    assert g.cast(me, ss, targets=[obj, mine])
+    del g._after_stack_push
+    run(g)
+    assert mine.controller is o                      # el intercambio de control
+    assert theirs.card in o.hand                     # resolvió para mí con un objetivo nuevo
+    assert cap in o.hand                             # buyback: a la mano de su DUEÑO
+    assert cap not in me.hand and cap not in o.graveyard
+
+
+def test_sudden_substitution_stolen_rebound_spell_goes_to_owner_graveyard():
+    g, me, ops = new_game()
+    o = ops[0]
+    mine = put(g, bear("MyBear"), me)
+    st = real("Staggershock")
+    st.__dict__["_owner_pl"] = o
+    o.hand.append(st)
+    give_lands(g, o, 3, (R,))
+    give_lands(g, me, 4, (U,))
+    _hold_stack(g)
+    assert g.cast(o, st, targets=[mine])
+    obj = next(x for x in g.stack if x.source is st)
+    ss = real("Sudden Substitution")
+    me.hand.append(ss)
+    l0 = o.life
+    assert g.cast(me, ss, targets=[obj, mine])
+    del g._after_stack_push
+    run(g)
+    # resuelve para mí con objetivos nuevos; no lo lancé desde MI mano: sin rebound
+    assert st in o.graveyard and not any(c is st for _p, c in g.rebound)
+    assert o.life == l0 - 2 or any(pm.damage == 2 for pm in o.battlefield)

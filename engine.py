@@ -6274,7 +6274,14 @@ class Game:
                     cast_x = _f(self, _src, player, card, cast_x)    # "double the value of X"
         card._cast_x = cast_x            # las copias del hechizo conservan su X
 
+        _caster = player
+
         def _resolve(g):
+            nonlocal player, targets
+            # el hechizo resuelve para quien lo CONTROLA ahora y con sus objetivos actuales
+            # (Sudden Substitution cambia el control; "choose new targets" cambia objetivos)
+            player = spell_obj.controller or player
+            targets = spell_obj.targets
             prev_x = g.spell_x
             g.spell_x = cast_x
             prev_rc = getattr(g, "_resolving_card", None)
@@ -6381,7 +6388,7 @@ class Game:
                 # Rebound: lanzada desde la mano -> al exilio y en tu próximo
                 # mantenimiento se lanza gratis.
                 if ((getattr(card, "rebound", False) or getattr(card, "_rebound_once", False))
-                        and getattr(card, "_cast_from_hand", False)
+                        and getattr(card, "_cast_from_hand", False) and player is _caster
                         and not getattr(card, "_exile_after_cast", False)):
                     card._cast_from_hand = False
                     card._rebound_once = False
@@ -6398,14 +6405,14 @@ class Game:
                     g.log(f"{card.name} se exilia tras lanzarse desde el cementerio")
                 elif getattr(card, "_shuffle_after_cast", False):   # "shuffle ~ into its owner's library"
                     card._shuffle_after_cast = False
-                    player.library.append(card)
-                    g.rng.shuffle(player.library)
+                    g.owner_of(card, player).library.append(card)
+                    g.rng.shuffle(g.owner_of(card, player).library)
                 elif getattr(card, "_hand_after_cast", False):      # "return ~ to its owner's hand"
                     card._hand_after_cast = False
-                    player.hand.append(card)
-                # Buyback: vuelve a la mano en vez de al cementerio.
+                    g.owner_of(card, player).hand.append(card)
+                # Buyback: vuelve a la mano (de su DUEÑO) en vez de al cementerio.
                 elif buyback_used:
-                    player.hand.append(card)
+                    g.owner_of(card, player).hand.append(card)
                     g.log(f"{card.name} vuelve a la mano (buyback)")
                 elif any(getattr(_sx.card, "spell_exile_hook", None) is not None and not _sx.abilities_off()
                          and _sx.card.spell_exile_hook(g, _sx, player, card)
@@ -6435,6 +6442,7 @@ class Game:
             card._aura_host_pref = targets[0]    # 303.4a: el Aura se anexa a lo que apuntó al lanzarse
         spell_obj = StackObject(player, _resolve, source=card, targets=targets,
                                 label=f"spell:{card.name}", chosen_modes=chosen_modes)
+        spell_obj._follows_ctrl = True         # resuelve con su controlador / objetivos actuales
         self.stack.append(spell_obj)
         self._targeted_triggers(player, targets, spell=True)
         # Ripple N: revelá N de arriba; las del mismo nombre se lanzan gratis

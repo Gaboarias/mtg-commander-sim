@@ -3187,8 +3187,11 @@ def _rebind_spell(game, obj, new_ctrl):
     c = obj.source
     owner = _owner(game, c) or obj.controller
     obj.controller = new_ctrl
-    new_t = game._auto_targets(new_ctrl, c) or []
+    new_t = game._auto_targets(new_ctrl, c) or list(obj.targets or [])   # "may choose new targets"
     obj.targets = new_t
+    if getattr(obj, "_follows_ctrl", False):
+        return                           # el hechizo lanzado resuelve con su controlador y objetivos
+                                         # actuales y conserva sus reglas (rebound, buyback, X, kicker…)
 
     def res(g, _c=c, _o=owner, _n=new_ctrl, _t=new_t, _obj=obj):
         if {"instant", "sorcery"} & _c.types:
