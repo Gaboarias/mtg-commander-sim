@@ -7137,8 +7137,8 @@ class Game:
                 if _eff:
                     g.last_ability = {
                         "source": _p.card, "perm": _p, "label": _ab.get("label", ""),
-                        "run": (lambda gg, __e=_eff, __c=_c, __p=_p, __tg=_tg:
-                                __e(gg, __c, __p, list(__tg))),
+                        "run": (lambda gg, __e=_eff, __c=_c, __p=_p, __tg=_tg, __x=_x:
+                                gg._run_with_x(__x, lambda: __e(gg, __c, __p, list(__tg)))),
                     }
 
         self.stack.append(StackObject(
@@ -7146,6 +7146,7 @@ class Game:
             label=f"ability:{perm.name}:{ab.get('label', '')}", kind="ability",
             perm=perm, is_copy_ability=is_copy))
         obj = self.stack[-1]
+        obj.x_value = xv                     # las copias de la habilidad conservan su X
         # "whenever you activate an ability …" (dueño del permanente que observa) y
         # "whenever an ability of equipped creature is activated" (equipo anexado):
         # el disparo recibe la habilidad, su objeto en la pila y lo pagado
@@ -7316,12 +7317,23 @@ class Game:
         label = getattr(obj, "label", "")
 
         def _resolve(g, _r=obj.resolve):
-            _r(g)   # re-ejecuta el efecto de la habilidad copiada
+            _r(g)   # re-ejecuta el efecto de la habilidad copiada (con su mismo X)
 
         self.stack.append(StackObject(
             ctrl, _resolve, source=src, label=f"copy:{label}", kind="ability",
             perm=getattr(obj, "perm", None)))
+        self.stack[-1].x_value = getattr(obj, "x_value", 0)
         self.log(f"{ctrl.name} copia la habilidad ({label})")
+
+    def _run_with_x(self, x, fn):
+        """Corre `fn` con el X de una habilidad activada (`_ability_x`): las copias conservan
+        el X de la original (regla 707.10)."""
+        prev = self.__dict__.get("_ability_x", 0)
+        self._ability_x = x or 0
+        try:
+            return fn()
+        finally:
+            self._ability_x = prev
 
     def copy_last_ability(self, ctrl):
         """Copia (vuelve a ejecutar) la última habilidad COPIABLE resuelta —

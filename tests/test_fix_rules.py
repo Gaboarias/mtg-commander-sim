@@ -328,3 +328,44 @@ def test_own_trigger_not_taxed_by_own_ward_like():
     g.to_graveyard(ga, "test")
     run(g)
     assert ops[0].life == o0 - 1
+
+
+# --------------------------------------------------------------------------- #
+# 7. Las copias de una habilidad activada conservan su X
+# --------------------------------------------------------------------------- #
+
+def test_battlemage_bracers_copy_keeps_x():
+    g, me, ops = new_game()
+    cr = put(g, real("Crypt Rats"), me)
+    br = put(g, real("Battlemage's Bracers"), me)
+    br.enchanting = cr
+    give_lands(g, me, 3, (B,))
+    o0 = ops[0].life
+    assert g.activate_ability(cr, 0, x=2)          # paga {2} de X + {1} de la copia
+    run(g)
+    assert o0 - ops[0].life == 4                     # original 2 + copia 2
+
+
+def test_copy_ability_on_stack_keeps_x():
+    g, me, ops = new_game()
+    cr = put(g, real("Crypt Rats"), me)
+    give_lands(g, me, 2, (B,))
+    o0 = ops[0].life
+    g._after_stack_push = lambda ctrl, obj: True        # dejarla en la pila (ventana de respuesta)
+    assert g.activate_ability(cr, 0, x=2)
+    obj = next(o for o in g.stack if o.kind == "ability")
+    g.copy_ability_on_stack(obj, me)
+    run(g)
+    assert o0 - ops[0].life == 4
+
+
+def test_copy_last_ability_keeps_x():
+    g, me, ops = new_game()
+    cr = put(g, real("Crypt Rats"), me)
+    give_lands(g, me, 3, (B,))
+    o0 = ops[0].life
+    assert g.activate_ability(cr, 0, x=3)
+    run(g)
+    assert o0 - ops[0].life == 3
+    g.copy_last_ability(me)                          # Strionic: re-ejecuta con el mismo X
+    assert o0 - ops[0].life == 6

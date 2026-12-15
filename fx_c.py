@@ -488,15 +488,17 @@ def _copy_ability(game, ctrl, info, retarget=True):
         return None
     holder = {}
 
-    def _res(g, _e=eff, _c=ctrl, _p=perm):
+    def _res(g, _e=eff, _c=ctrl, _p=perm, _x=getattr(obj, "x_value", 0)):
         prev = getattr(g, "_trigger_source", None)
         g._trigger_source = _p
         try:
-            _e(g, _c, _p, list(holder["o"].targets or []))
+            # la copia conserva el X de la original (707.10)
+            g._run_with_x(_x, lambda: _e(g, _c, _p, list(holder["o"].targets or [])))
         finally:
             g._trigger_source = prev
     cp = StackObject(ctrl, _res, source=getattr(perm, "card", None), targets=list(obj.targets or []),
                      label=f"copy:{getattr(obj, 'label', '')}", kind="ability", perm=perm, is_copy_ability=True)
+    cp.x_value = getattr(obj, "x_value", 0)
     holder["o"] = cp
     game.stack.append(cp)
     game.log(f"{ctrl.name} copia la habilidad de {getattr(perm, 'name', '?')}")
