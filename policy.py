@@ -429,6 +429,54 @@ class Policy:
         in_combat = [pm for pm in me.battlefield
                      if pm.attacking is not None or pm.blocking]
         self._flip_face_down(game, me, only=in_combat)
+        # hechizos que solo valen en este paso (Mirror Match): `card.ai_cast_now(game, me)`
+        for c in list(me.hand):
+            f = getattr(c, "ai_cast_now", None)
+            if f is None or c.cost is None or not me.can_pay(game.effective_cost(me, c)):
+                continue
+            try:
+                want = f(game, me)
+            except Exception:  # noqa: BLE001
+                want = False
+            if want:
+                game.cast(me, c)
+        # "cast … from the top of your library … as though it had flash" (Elsha): en el
+        # turno rival, usar el maná que de otro modo se pierde en un hechizo de la cima
+        if game.ap() is not me and any(getattr(pm.card, "cast_top_flash", False) and not pm.abilities_off()
+                                       for pm in me.battlefield):
+            top = game.castable_from_top(me)
+            if top is not None and not top.is_creature() and top.cost is not None \
+                    and me.can_pay(game.effective_cost(me, top)) and self.score(game, me, top) > 0:
+                game.cast_from_top(me)
+
+    def assign_as_unblocked(self, game, me, attacker, blockers):
+        """"You may have it assign its combat damage as though it weren't blocked"
+        (Ruxa, Siege Behemoth, Thorn Elemental): al jugador si es letal o si los
+        bloqueadores no mueren igual; si puede matar un bloqueador que vale la pena,
+        lo mata."""
+        dfn = attacker.attacking
+        power = max(0, game.combat_power(attacker))
+        if power <= 0:
+            return False
+        life = getattr(dfn, "life", None)
+        if life is None:                     # ataca a un planeswalker
+            life = dfn.counters.get("loyalty", 0) if hasattr(dfn, "counters") else 0
+        if power >= life:
+            return True                      # letal: a la cara
+        dt = attacker.has("deathtouch")
+        left = power
+        killed = []
+        for b in sorted(blockers, key=lambda x: -(x.power + x.toughness)):
+            need = 1 if dt else max(1, b.toughness - b.damage)
+            if b.has("indestructible") or need > left:
+                continue
+            killed.append(b)
+            left -= need
+        if not killed:
+            return True                      # no mata a nadie: mejor el daño al jugador
+        worth = sum(max(0, b.power) + b.toughness for b in killed)
+        # cerca de morir (carrera) o bloqueadores de poco valor: a la cara
+        return life <= 2 * power or worth < power
 
     # -- habilidades fuera del campo / activadas (bots) ------------------- #
     def _use_extra_abilities(self, game, me, second):

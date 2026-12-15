@@ -69,6 +69,7 @@ type Legal = {
   foretell_hand?: { i: number; name: string; playable: boolean }[];
   face_up?: FaceUpOpt[];
   gy_abilities?: { i: number; index: number; name: string; label: string; cost: string; playable: boolean }[];
+  susp_abilities?: SuspAbility[];
   attack_targets: { index: number; name: string; life: number; pw_uid?: number }[];
   can_attack: boolean; can_end: boolean; can_undo?: boolean;
   mana?: number; mana_sources?: number;
@@ -81,17 +82,23 @@ type Inspect = {
   prepared?: { name: string; cost: string; type: string; text: string; ready: boolean } | null;
 };
 type FaceUpOpt = { uid: number; name: string; cost: string; playable: boolean };
+// habilidad de una carta SUSPENDIDA (Greater Gargadon): se usa en cualquier momento
+type SuspAbility = { i: number; name: string; label: string; counters: number; playable: boolean };
+type RespOpt = { i: number; zone?: string; name: string; cost: string; target_spec?: string | null; target_count?: number; targets?: TargetOpt[]; modes?: ModeOpt[]; mode_pick?: number };
+type WinAbility = { uid: number; name: string; index: number; label: string; cost: string; target_spec?: string | null; target_count?: number; targets?: TargetOpt[] };
 type NinjaOpt = { i: number; zone: string; name: string; cost: string; attackers: { uid: number; name: string; power: number; toughness: number }[] };
-type CombatAtk = { uid: number; name: string; power: number; toughness: number; commander?: boolean; from: string; vs_pw?: string | null; flying?: boolean; sector?: number | null; blocked_by?: { uid: number; name: string; power: number; toughness: number }[] };
+type CombatAtk = { uid: number; name: string; power: number; toughness: number; commander?: boolean; from: string; vs?: string; vs_pw?: string | null; flying?: boolean; sector?: number | null; blocked_by?: { uid: number; name: string; power: number; toughness: number }[] };
 type Combat = {
   stage?: "declare" | "damage";
   attacking?: boolean;
   can_finish?: boolean;
   from: string; incoming_damage?: number;
+  chooser?: boolean; defenders?: string[];   // el humano elige los bloqueos de otros (Master Warcraft / Odric)
   attackers: CombatAtk[];
-  blockers?: { uid: number; name: string; power: number; toughness: number; can_block_flyers?: boolean; can_block?: number[]; sector?: number | null }[];
-  responses: { i: number; name: string; cost: string; target_spec?: string | null; target_count?: number; targets?: TargetOpt[]; modes?: ModeOpt[]; mode_pick?: number }[];
-  abilities?: { uid: number; name: string; index: number; label: string; cost: string; target_spec?: string | null }[];
+  blockers?: { uid: number; name: string; power: number; toughness: number; can_block_flyers?: boolean; can_block?: number[]; sector?: number | null; owner?: string; mine?: boolean }[];
+  responses: RespOpt[];
+  abilities?: WinAbility[];
+  susp_abilities?: SuspAbility[];
   gy_abilities?: { i: number; index: number; name: string; label: string; cost: string }[];
   face_up?: FaceUpOpt[];
   ninjutsu?: NinjaOpt[];
@@ -102,8 +109,11 @@ type CardDetail = { name: string; cost: string; pt: string | null; type: string;
 type Choice = { kind: string; prompt: string; options: ChoiceOpt[]; allow_none: boolean; card?: string; card_detail?: CardDetail | null };
 type ReactState = {
   spell: string; from: string; kind?: string; targets?: number[];
-  responses: { i: number; name: string; cost: string; target_spec?: string | null }[];
-  abilities: { uid: number; name: string; index: number; label: string; cost: string }[];
+  window?: string;    // ventana de un PASO de combate (inicio / te atacan / fin de combate)
+  attackers?: { uid: number; name: string; power: number; toughness: number; from: string }[];
+  responses: RespOpt[];
+  abilities: WinAbility[];
+  susp_abilities?: SuspAbility[];
   gy_abilities: { i: number; index: number; name: string; label: string; cost: string }[];
 };
 type GameState = {
@@ -192,7 +202,7 @@ export default function Play() {
   const [zoneView, setZoneView] = useState<{ title: string; names: string[] } | null>(null);
   const infoReq = useRef<Set<string>>(new Set());  // nombres ya pedidos
   const [assign, setAssign] = useState<Record<number, number>>({});  // bloqueador -> atacante
-  const [targeting, setTargeting] = useState<{ kind: "cast" | "respond" | "ability" | "combat_ability"; i?: number; zone?: string; name: string; targets: TargetOpt[]; count: number; mode?: number; uid?: number; index?: number } | null>(null);
+  const [targeting, setTargeting] = useState<{ kind: "cast" | "respond" | "ability" | "combat_ability" | "react_ability"; i?: number; zone?: string; name: string; targets: TargetOpt[]; count: number; mode?: number; uid?: number; index?: number } | null>(null);
   const [modePick, setModePick] = useState<{ kind: "cast" | "respond"; i?: number; zone?: string; name: string; modes: ModeOpt[]; pick?: number } | null>(null);
   const [modeSel, setModeSel] = useState<number[]>([]);  // modos elegidos (choose two)
   const [tsel, setTsel] = useState<number[]>([]);  // objetivos elegidos (multi)
@@ -523,15 +533,24 @@ export default function Play() {
       doAct("cast", { i: c.i, zone: c.zone });
     }
   }
-  function respondCard(r: { i: number; name: string; target_spec?: string | null; target_count?: number; targets?: TargetOpt[]; modes?: ModeOpt[]; mode_pick?: number }) {
+  function respondCard(r: RespOpt) {
     if (r.modes && r.modes.length > 0) {
       setModeSel([]);
-      setModePick({ kind: "respond", i: r.i, name: r.name, modes: r.modes, pick: r.mode_pick || 1 });
+      setModePick({ kind: "respond", i: r.i, zone: r.zone, name: r.name, modes: r.modes, pick: r.mode_pick || 1 });
     } else if (r.target_spec && r.targets && r.targets.length > 0) {
       setTsel([]);
-      setTargeting({ kind: "respond", i: r.i, name: r.name, targets: r.targets, count: r.target_count || 1 });
+      setTargeting({ kind: "respond", i: r.i, zone: r.zone, name: r.name, targets: r.targets, count: r.target_count || 1 });
     } else {
-      doAct("respond", { i: r.i });
+      doAct("respond", { i: r.i, zone: r.zone });
+    }
+  }
+  // habilidad en una ventana de reacción / paso de combate: con objetivo abre el selector
+  function useReactAbility(ab: WinAbility) {
+    if (ab.target_spec && ab.targets && ab.targets.length > 0) {
+      setTsel([]);
+      setTargeting({ kind: "react_ability", uid: ab.uid, index: ab.index, name: ab.label, targets: ab.targets, count: ab.target_count || 1 });
+    } else {
+      doAct("react", { action: "ability", uid: ab.uid, index: ab.index });
     }
   }
   // elegido un modo: si necesita objetivo, encadenar el selector; si no, disparar
@@ -582,6 +601,8 @@ export default function Play() {
       doAct("ability", { uid: targeting.uid, index: targeting.index, target_uids: uids });
     } else if (targeting.kind === "combat_ability") {
       doAct("combat_ability", { uid: targeting.uid, index: targeting.index, target_uids: uids });
+    } else if (targeting.kind === "react_ability") {
+      doAct("react", { action: "ability", uid: targeting.uid, index: targeting.index, target_uids: uids });
     } else {
       doAct(targeting.kind, { i: targeting.i, zone: targeting.zone, target_uids: uids, mode: targeting.mode });
     }
@@ -633,6 +654,8 @@ export default function Play() {
           sacrifice: "Sacrificar", keep: "Elegí qué conservar",
           opt_cost: "Coste opcional",
           player_target: "Elegí un jugador", amount: "¿Cuánto?", color: "Elegí un color",
+          attackers_pick: "Elegís quién ataca", cost_pick: "Elegí cómo pagar el coste",
+          replace: "Efecto de reemplazo",
         };
         // Una línea que EXPLICA la mecánica (sobre todo la jerga de MTG), debajo del
         // título. El `prompt` del motor da el detalle puntual (qué carta, cuántas faltan).
@@ -664,12 +687,15 @@ export default function Play() {
           sector: "Space Beleren divide el campo en tres sectores: α, β y γ.",
           amount: "Repartí el total entre los objetivos que elijas.",
           color: "El permanente recuerda el color elegido para sus habilidades.",
+          attackers_pick: "Un efecto tuyo dice que VOS elegís qué criaturas del rival atacan. Elegí de a una; «Listo» termina.",
+          cost_pick: "El coste de la habilidad te deja elegir qué pagar.",
+          replace: "Se decide antes de que el evento ocurra: lo que elijas reemplaza a lo que iba a pasar.",
         };
         const title = titles[ch.kind] || "Elegí una carta";
         const hint = hints[ch.kind];
         const noneLabel = ch.kind === "etb_target" ? "No elegir ninguno"
           : ch.kind === "pile" ? "Listo: el resto va a la pila B"
-          : ch.kind === "multi" ? "Listo"
+          : ch.kind === "multi" || ch.kind === "attackers_pick" ? "Listo"
           : ch.kind === "gy_shuffle" ? "Ninguna más"
           : "No llevarme ninguna";
         return (
@@ -921,13 +947,21 @@ export default function Play() {
                 <motion.span className="alert"
                   animate={reduce ? {} : { scale: [1, 1.15, 1] }}
                   transition={reduce ? undefined : { repeat: Infinity, duration: 1.1 }}><Icon name="swords" size={18} /></motion.span>
-                {state.combat.from} te ataca · {state.combat.incoming_damage} de daño en camino
+                {state.combat.chooser
+                  ? <>Elegís cómo bloquea{(state.combat.defenders?.length ?? 0) > 1 ? "n" : ""} {(state.combat.defenders ?? []).join(" y ")} · ataca {state.combat.from}</>
+                  : <>{state.combat.from} te ataca · {state.combat.incoming_damage} de daño en camino</>}
               </h2>
+              {state.combat.chooser && (
+                <p className="muted" style={{ margin: "0 0 6px" }}>
+                  Un efecto dice que VOS elegís qué criaturas bloquean y cómo (Master Warcraft / Odric).
+                </p>
+              )}
               <div className="def-attackers">
                 {state.combat.attackers.map((a) => (
                   <div key={a.uid} className={`atk-chip ${assign && Object.values(assign).includes(a.uid) ? "blocked" : ""}`}>
                     {a.commander ? <Icon name="crown" size={13} /> : null}{a.commander ? " " : ""}{a.name} <b>{a.power}/{a.toughness}</b>
                     {a.vs_pw ? <span className="muted" style={{ color: "var(--accent)" }}> → {a.vs_pw} (planeswalker)</span> : null}
+                    {state.combat!.chooser && a.vs ? <span className="muted"> → {a.vs}</span> : null}
                     <span className="muted">{Object.values(assign).includes(a.uid) ? " · bloqueado" : " · sin bloquear"}</span>
                   </div>
                 ))}
@@ -964,6 +998,18 @@ export default function Play() {
                   ))}
                 </div>
               )}
+              {(state.combat.susp_abilities?.length ?? 0) > 0 && (
+                <div className="act-block">
+                  <span className="act-label">Carta suspendida:</span>
+                  {(state.combat.susp_abilities ?? []).map((sa) => (
+                    <button key={"sus" + sa.i} className="ghost" disabled={!sa.playable}
+                      onClick={() => doAct("suspended", { i: sa.i })}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <Icon name="hourglass" size={13} /> {sa.name} <span className="muted">({sa.counters})</span> {sa.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               {(state.combat.face_up?.length ?? 0) > 0 && (
                 <div className="act-block">
                   <span className="act-label">Dar vuelta:</span>
@@ -979,10 +1025,10 @@ export default function Play() {
 
               {(state.combat.blockers?.length ?? 0) > 0 ? (
                 <div className="def-blockers">
-                  <span className="act-label">Tus bloqueadores:</span>
+                  <span className="act-label">{state.combat.chooser ? "Bloqueadores (elegís vos):" : "Tus bloqueadores:"}</span>
                   {(state.combat.blockers ?? []).map((b) => (
                     <div key={b.uid} className="blk-row">
-                      <span>{b.sector != null ? <span className={`sector-chip s${b.sector}`} title="sector (Space Beleren)">{"αβγ"[b.sector]}</span> : null}{b.name} <b>{b.power}/{b.toughness}</b>{b.can_block_flyers ? <span className="muted"> · puede bloquear voladores</span> : null}{b.can_block && b.can_block.length === 0 ? <span className="muted"> · no puede bloquear a ninguno</span> : null}</span>
+                      <span>{b.mine === false && b.owner ? <span className="muted">{b.owner} · </span> : null}{b.sector != null ? <span className={`sector-chip s${b.sector}`} title="sector (Space Beleren)">{"αβγ"[b.sector]}</span> : null}{b.name} <b>{b.power}/{b.toughness}</b>{b.can_block_flyers ? <span className="muted"> · puede bloquear voladores</span> : null}{b.can_block && b.can_block.length === 0 ? <span className="muted"> · no puede bloquear a ninguno</span> : null}</span>
                       <select value={assign[b.uid] ?? ""}
                         onChange={(e) => setAssign((m) => {
                           const v = e.target.value;
@@ -1003,14 +1049,14 @@ export default function Play() {
                   ))}
                 </div>
               ) : (
-                <p className="muted">No tenés criaturas para bloquear.</p>
+                <p className="muted">{state.combat.chooser ? "No hay criaturas que puedan bloquear." : "No tenés criaturas para bloquear."}</p>
               )}
 
               <div className="act-block">
                 <button className="go" style={{ display: "inline-flex", alignItems: "center", gap: 6 }} onClick={() => doAct("defend", {
                   pairs: Object.entries(assign).map(([blk, atk]) => ({ blocker: Number(blk), attacker: atk })),
                 })}>
-                  {Object.keys(assign).length > 0 ? <><Icon name="check" size={14} /> Confirmar bloqueos</> : <><Icon name="check" size={14} /> Recibir el ataque</>}
+                  {Object.keys(assign).length > 0 ? <><Icon name="check" size={14} /> Confirmar bloqueos</> : <><Icon name="check" size={14} /> {state.combat.chooser ? "Sin bloqueos" : "Recibir el ataque"}</>}
                 </button>
               </div>
               <p className="muted" style={{ fontSize: ".8rem" }}>
@@ -1085,6 +1131,18 @@ export default function Play() {
                   )))}
                 </div>
               )}
+              {(state.combat.susp_abilities?.length ?? 0) > 0 && (
+                <div className="act-block">
+                  <span className="act-label">Carta suspendida:</span>
+                  {(state.combat.susp_abilities ?? []).map((sa) => (
+                    <button key={"sus" + sa.i} className="ghost" disabled={!sa.playable}
+                      onClick={() => doAct("suspended", { i: sa.i })}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <Icon name="hourglass" size={13} /> {sa.name} <span className="muted">({sa.counters})</span> {sa.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               {(state.combat.face_up?.length ?? 0) > 0 && (
                 <div className="act-block">
                   <span className="act-label">Dar vuelta:</span>
@@ -1116,8 +1174,17 @@ export default function Play() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ type: "spring", stiffness: 380, damping: 26 }}>
               <h2 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <Icon name="bolt" size={18} /> {state.react.from} {state.react.kind === "ability" || state.react.kind === "trigger" ? "activa" : "lanza"} <b>{state.react.spell}</b> — ¿respondés?
+                {state.react.kind === "step"
+                  ? <><Icon name="swords" size={18} /> <b>{state.react.spell}</b> — ¿hacés algo?</>
+                  : <><Icon name="bolt" size={18} /> {state.react.from} {state.react.kind === "ability" || state.react.kind === "trigger" ? "activa" : "lanza"} <b>{state.react.spell}</b> — ¿respondés?</>}
               </h2>
+              {state.react.kind === "step" && (state.react.attackers?.length ?? 0) > 0 && (
+                <div className="def-attackers">
+                  {(state.react.attackers ?? []).map((a) => (
+                    <div key={"ra" + a.uid} className="atk-chip">{a.name} <b>{a.power}/{a.toughness}</b> <span className="muted">· {a.from}</span></div>
+                  ))}
+                </div>
+              )}
               {(() => {
                 const ids = new Set(state.react.targets || []);
                 const hits = state.players.flatMap((pl, k) => pl.battlefield
@@ -1134,7 +1201,7 @@ export default function Play() {
                 <div className="act-block">
                   <span className="act-label">Responder (instantáneo):</span>
                   {state.react.responses.map((r) => (
-                    <button key={"rr" + r.i} className="ghost" onClick={() => doAct("react", { action: "cast", i: r.i })}
+                    <button key={"rr" + r.i + (r.zone || "")} className="ghost" onClick={() => doAct("react", { action: r.zone === "top" ? "cast_top" : "cast", i: r.i })}
                       style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                       <Icon name="bolt" size={13} /> {r.name}{r.target_spec ? <Icon name="target" size={12} /> : null} <span className="muted">{r.cost}</span>
                     </button>
@@ -1146,8 +1213,19 @@ export default function Play() {
                   <span className="act-label">Habilidades:</span>
                   {state.react.abilities.map((a) => (
                     <button key={"ra" + a.uid + "-" + a.index} className="ghost pw-ab"
-                      onClick={() => doAct("react", { action: "ability", uid: a.uid, index: a.index })}>
-                      <b>{a.name}</b> <span className="muted">{a.cost}</span> <em className="pw-txt">{a.label}</em>
+                      onClick={() => useReactAbility(a)}>
+                      <b>{a.name}</b> <span className="muted">{a.cost}</span> <em className="pw-txt">{a.label}</em>{a.target_spec ? <Icon name="target" size={12} /> : null}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(state.react.susp_abilities?.length ?? 0) > 0 && (
+                <div className="act-block">
+                  <span className="act-label">Carta suspendida:</span>
+                  {(state.react.susp_abilities ?? []).map((sa) => (
+                    <button key={"rs" + sa.i} className="ghost pw-ab" disabled={!sa.playable}
+                      onClick={() => doAct("react", { action: "suspended", i: sa.i })}>
+                      <b>{sa.name}</b> <span className="muted">({sa.counters})</span> <em className="pw-txt">{sa.label}</em>
                     </button>
                   ))}
                 </div>
@@ -1165,12 +1243,13 @@ export default function Play() {
               )}
               <div className="act-block">
                 <button className="go" onClick={() => doAct("react", {})} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <Icon name="skip-forward" size={14} /> Pasar (dejar que resuelva)
+                  <Icon name="skip-forward" size={14} /> {state.react.kind === "step" ? "Pasar (seguir el combate)" : "Pasar (dejar que resuelva)"}
                 </button>
               </div>
               <p className="muted" style={{ fontSize: ".8rem" }}>
-                Un rival lanzó un hechizo y podés responder antes de que resuelva
-                (contrahechizo, remoción a velocidad de instante, o pasar).
+                {state.react.kind === "step"
+                  ? "Tenés prioridad en este paso del combate: podés lanzar o activar lo que solo vale ahora, o pasar."
+                  : "Un rival lanzó un hechizo y podés responder antes de que resuelva (contrahechizo, remoción a velocidad de instante, o pasar)."}
               </p>
             </motion.div>
           )}
@@ -1455,6 +1534,22 @@ export default function Play() {
                   </div>
                 )}
 
+                {legal && (legal.susp_abilities?.length || 0) > 0 && (
+                  <div className="act-block">
+                    <span className="act-label">Cartas suspendidas:</span>
+                    {legal.susp_abilities!.map((sa) => (
+                      <button key={"susa" + sa.i} className="ghost pw-ab"
+                        disabled={!sa.playable}
+                        onClick={() => doAct("suspended", { i: sa.i })}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                        <Icon name="hourglass" size={12} />
+                        <b>{sa.name}</b> <span className="muted">({sa.counters} contadores)</span>
+                        <em className="pw-txt">{sa.label}</em>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {legal && (legal.foretell_hand?.length || 0) > 0 && (
                   <div className="act-block">
                     <span className="act-label">Predecir (foretell, {"{2}"}):</span>
@@ -1506,7 +1601,8 @@ export default function Play() {
 
                     {!(altCasts.length || commandCasts.length || (legal?.activatables?.length) || (legal?.abilities?.length)
                       || (legal?.impulse?.length) || (legal?.graveyard?.length) || (legal?.exile_play?.length)
-                      || (legal?.gy_abilities?.length) || (legal?.foretell_hand?.length) || (legal?.face_up?.length))
+                      || (legal?.gy_abilities?.length) || (legal?.foretell_hand?.length) || (legal?.face_up?.length)
+                      || (legal?.susp_abilities?.length))
                       && <p className="muted" style={{ margin: 0 }}>Nada más para hacer: jugá desde tu mano o terminá el turno.</p>}
                   </div>
                 );

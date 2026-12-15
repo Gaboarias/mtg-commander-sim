@@ -86,6 +86,13 @@ def _add_ability(card, ab):
     card.activated_abilities = tuple(card.activated_abilities or ()) + (ab,)
 
 
+def _pay_pref(game, perm, key):
+    """Elección del HUMANO para un coste no-maná de esta activación (la arma la capa
+    interactiva con `pay_ask`); None para bots o si no eligió."""
+    hp = game._hpref(perm.controller) if hasattr(game, "_hpref") else None
+    return ((hp or {}).get("pay") or {}).get(key)
+
+
 def _add_gy_ability(card, ab):
     card.gy_abilities = tuple(getattr(card, "gy_abilities", ()) or ()) + (ab,)
 
@@ -1717,10 +1724,18 @@ def _curie(card, data, text, m):
         cands = pool(game, perm)
         if not cands:
             return
-        best = max(cands, key=lambda pm: ((getattr(pm.card, "_real", None) or pm.card).power, _mv(pm.card)))
+        best = _pay_pref(game, perm, "exile")
+        if best not in cands:
+            best = max(cands, key=lambda pm: ((getattr(pm.card, "_real", None) or pm.card).power, _mv(pm.card)))
         real = getattr(best.card, "_real", None) or best.card
         perm._curie_src = real
         game.exile_permanent(best, "coste (Curie)")
+
+    def ask(game, perm, ans):
+        if "exile" in ans:
+            return None
+        return ("exile", f"{perm.name}: elegí qué artefacto criatura no ficha exiliar (se convierte en su copia).",
+                [(f"{pm.name} {pm.power}/{pm.toughness}", pm) for pm in pool(game, perm)])
 
     def eff(game, ctrl, perm, targets=None):
         src = perm.__dict__.pop("_curie_src", None)
@@ -1736,7 +1751,7 @@ def _curie(card, data, text, m):
         _add_trig(nc, "combat_damage_to_player", cd)
         game.log(f"{perm.name}: Curie se convierte en copia de {src.name}")
     _add_ability(card, {"cost": parse_cost("1U"), "label": "Exiliar artefacto criatura: copiarlo",
-                        "can": lambda g, pm: bool(pool(g, pm)), "pay": pay, "effect": eff,
+                        "can": lambda g, pm: bool(pool(g, pm)), "pay": pay, "pay_ask": ask, "effect": eff,
                         "ai": lambda g, me, pm: any((getattr(x.card, "_real", None) or x.card).power >= 3
                                                     for x in pool(g, pm))})
 
@@ -4216,8 +4231,15 @@ def _mirror_match(card, data, text, m):
         game.__dict__.setdefault("delayed_eoc", []).append(ex)
     card.on_cast_resolve = eff
     prev = getattr(card, "cast_only_if", None)
-    card.cast_only_if = lambda g, p, _p=prev: bool(getattr(g, "_combat_on", False)) and bool(
+    # "cast this spell only during the declare blockers step" (y que alguien me ataque)
+    card.cast_only_if = lambda g, p, _p=prev: g.in_step("declare_blockers") and bool(
         attackers_of(g, p)) and (_p is None or _p(g, p))
+
+    def ai(game, me):
+        # el bot lo lanza si lo atacan con bastante: cada copia bloquea (y suele matar) a su original
+        atk = attackers_of(game, me)
+        return len(atk) >= 2 or sum(max(0, a.power) for a in atk) >= 5
+    card.ai_cast_now = ai
 
 
 @line("whenever this creature becomes tapped, exile up to one target nonland, nontoken permanent. return that card to "
@@ -4445,14 +4467,34 @@ def _night_soil(card, data, text, m):
         ok.sort(key=lambda pl: pl is perm.controller)
         return ok[0] if ok else None
 
+    def gys(game):
+        return [pl for pl in game.players if sum(1 for c in pl.graveyard if c.is_creature()) >= 2]
+
     def pay(game, perm):
-        pl = gy_of(game, perm)
-        if pl is None:
-            return
-        for c in sorted([c for c in pl.graveyard if c.is_creature()], key=_value, reverse=pl is not perm.controller)[:2]:
+        pl = _pay_pref(game, perm, "gy")
+        picked = [c for c in (_pay_pref(game, perm, "c1"), _pay_pref(game, perm, "c2")) if c is not None]
+        if pl not in gys(game) or len(picked) != 2 or any(c not in pl.graveyard for c in picked):
+            pl = gy_of(game, perm)
+            if pl is None:
+                return
+            picked = sorted([c for c in pl.graveyard if c.is_creature()], key=_value,
+                            reverse=pl is not perm.controller)[:2]
+        for c in picked:
             _gy_exile(game, pl, c)
+
+    def ask(game, perm, ans):
+        if "gy" not in ans:
+            return ("gy", f"{perm.name}: ¿de qué cementerio exiliás dos cartas de criatura?",
+                    [(f"{pl.name} ({sum(1 for c in pl.graveyard if c.is_creature())} criaturas)", pl)
+                     for pl in gys(game)])
+        pl = ans["gy"]
+        for key, n in (("c1", "primera"), ("c2", "segunda")):
+            if key not in ans:
+                return (key, f"{perm.name}: {n} carta de criatura del cementerio de {pl.name} a exiliar.",
+                        [(c.name, c) for c in pl.graveyard if c.is_creature() and c is not ans.get("c1")])
+        return None
     _add_ability(card, {"cost": parse_cost("1"), "label": "Exiliar dos criaturas de un cementerio: Saproling",
-                        "can": lambda g, pm: gy_of(g, pm) is not None, "pay": pay,
+                        "can": lambda g, pm: gy_of(g, pm) is not None, "pay": pay, "pay_ask": ask,
                         "effect": lambda g, c, pm, t=None: _cards().make_token(g, c, "Saproling", 1, 1,
                                                                                subtypes=("Saproling",), colors=("G",)),
                         "ai": lambda g, me, pm: any(sum(1 for c in o.graveyard if c.is_creature()) >= 2
@@ -4750,17 +4792,25 @@ def _primordial_mist(card, data, text, m):
         pool = fds(perm)
         if not pool:
             return
-        t = max(pool, key=lambda pm: _mv(pm.card._real))
+        t = _pay_pref(game, perm, "fd")
+        if t not in pool:
+            t = max(pool, key=lambda pm: _mv(pm.card._real))
         real = t.card._real
         game.exile_permanent(t, "coste (Primordial Mist)")
         perm._mist_card = real
+
+    def ask(game, perm, ans):
+        if "fd" in ans:
+            return None
+        return ("fd", f"{perm.name}: elegí qué permanente boca abajo exiliar boca arriba (lo podés jugar este turno).",
+                [(f"{pm.card._real.name} (boca abajo)", pm) for pm in fds(perm)])
 
     def eff(game, ctrl, perm, targets=None):
         c = perm.__dict__.pop("_mist_card", None)
         if c is not None and c in ctrl.exile:
             _ep_grant(game, ctrl, c, until=game.turn)
     _add_ability(card, {"cost": None, "label": "Exiliar boca arriba un permanente boca abajo: jugarlo este turno",
-                        "can": lambda g, pm: bool(fds(pm)), "pay": pay, "effect": eff,
+                        "can": lambda g, pm: bool(fds(pm)), "pay": pay, "pay_ask": ask, "effect": eff,
                         "ai": lambda g, me, pm: any(me.can_pay(x.card._real.cost) for x in fds(pm)
                                                     if x.card._real.cost is not None and not x.card._real.is_creature())})
 
@@ -5654,6 +5704,8 @@ def _stalking_leonin(card, data, text, m):
         ctrl = perm.controller
         if attacker is None or getattr(perm, "_leonin_used", False) or defender is not ctrl:
             return
+        if _human(game, ctrl):
+            return                       # el humano la activa en su ventana de "te atacan"
         if attacker.controller is not getattr(perm, "_leonin_opp", None):
             return
 
@@ -5665,6 +5717,24 @@ def _stalking_leonin(card, data, text, m):
         _may(game, ctrl, f"Stalking Leonin: ¿revelar al rival elegido y exiliar {attacker.name}?", go,
              auto=lambda: attacker.power >= 3 or attacker.controller.is_commander(attacker.card))
     _add_trig(card, "attacks_you", att)
+
+    # la habilidad activada (la usa el humano: en la defensa o en la ventana de "te atacan")
+    def eff(game, ctrl, perm, targets=None):
+        if getattr(perm, "_leonin_used", False):
+            return
+        perm._leonin_used = True
+        ch = getattr(perm, "_leonin_opp", None)
+        game.log(f"{ctrl.name} revela al rival elegido por {perm.name}: {ch.name if ch else '—'}")
+        for t in targets or ():
+            if _alive_in(game, t) and t.attacking is ctrl and ch is not None and t.controller is ch:
+                game.log(f"{perm.name} exilia {t.name}")
+                game.exile_permanent(t, "Stalking Leonin")
+    _add_ability(card, {"cost": None, "once": True, "label": "Revelar al rival elegido: exiliar a la criatura "
+                        "que te ataca si es suya", "target_spec": "attacking_you", "target_count": 1,
+                        "can": lambda g, pm: not getattr(pm, "_leonin_used", False)
+                        and any(a.attacking is pm.controller for o in g.opponents(pm.controller)
+                                for a in o.battlefield),
+                        "effect": eff, "ai": lambda g, me, pm: False})
 
 
 @line("when this creature enters, exile up to three target land cards from your graveyard.")
@@ -6230,7 +6300,8 @@ def _void_attendant(card, data, text, m):
         p = pool(game, perm)
         if not p:
             return
-        c, o = max(p, key=lambda co: _value(co[0]))
+        pick = _pay_pref(game, perm, "card")
+        c, o = pick if pick in p else max(p, key=lambda co: _value(co[0]))
         o.exile.remove(c)
         o.graveyard.append(c)
         game.emit("to_graveyard", player=o, card=c)
@@ -6240,8 +6311,13 @@ def _void_attendant(card, data, text, m):
         if tok is not None:
             tok.card.produces = lambda pm, pl: {"C": 1}
             tok.card.sac_on_mana = True
+    def ask(game, perm, ans):
+        if "card" in ans:
+            return None
+        return ("card", f"{perm.name}: elegí qué carta exiliada de un rival va al cementerio de su dueño.",
+                [(f"{c.name} · {o.name}", (c, o)) for c, o in pool(game, perm)])
     _add_ability(card, {"cost": parse_cost("1G"), "label": "Carta rival del exilio al cementerio: Eldrazi Scion",
-                        "can": lambda g, pm: bool(pool(g, pm)), "pay": pay, "effect": eff})
+                        "can": lambda g, pm: bool(pool(g, pm)), "pay": pay, "pay_ask": ask, "effect": eff})
 
 
 @line("whenever one or more phyrexians you control attack, return target artifact card from your graveyard to the "

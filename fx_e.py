@@ -1097,6 +1097,7 @@ def _belt_giant(card, data, text, m):
 def _before_blockers(card, data, text, m):
     card.cast_only_if = lambda g, p: (getattr(g, "_combat_done_turn", None) != g.turn
                                       and not getattr(g, "_blocks_done", False))
+    card.cast_windows = ("begin_combat", "declare_attackers")
 
 
 @line("roll two d20 and ignore the lower roll.")
@@ -2510,19 +2511,23 @@ def _desert(card, data, text, m):
         if not cands:
             return
         if _human(g, ctrl):
-            def _shoot(a):
-                if not perm.tapped and _live(a):
-                    perm.tapped = True
-                    g.deal_damage(perm, a, 1)
-            _cdb()._route_choice(g, ctrl, lambda: _cdb()._human_target_choice(
-                g, ctrl, "etb_target", f"{perm.name}: ¿girar para hacer 1 de daño a una criatura atacante?",
-                [(_cdb()._tgt_label(g, a), a) for a in cands], _shoot, allow_none=True), lambda: None)
-            return
+            return                       # el humano la activa en su ventana de fin de combate
         kill = [a for a in cands if a.toughness - a.damage <= 1]
         if kill:
             perm.tapped = True
             g.deal_damage(perm, max(kill, key=lambda a: _cmc(a)), 1)
     _add_trig(card, "end_combat", _eoc)
+
+    # la habilidad activada de verdad: el humano la usa en la ventana del paso de fin de
+    # combate (la capa interactiva la abre si la tiene disponible); los bots, por el disparo
+    def _eff(g, ctrl, perm, targets=None):
+        for t in targets or ():
+            if _live(t) and t.attacking is not None:
+                g.deal_damage(perm, t, 1)
+    _add_ability(card, {"cost": None, "tap": True, "timing": "end_combat",
+                        "label": "1 de daño a una criatura atacante (fin de combate)",
+                        "target_spec": "attacking_creature", "target_count": 1, "effect": _eff,
+                        "ai": lambda g, me, pm: False})
 
 
 @line("as long as you have the city's blessing, detectives you control can't be blocked.")
@@ -2785,12 +2790,54 @@ def _emissary_grudges(card, data, text, m):
     def _hits_me(obj, ctrl):
         return any(t is ctrl or (isinstance(t, Permanent) and t.controller is ctrl) for t in (obj.targets or ()))
 
+    def _objs(g, ctrl, perm):
+        ch = getattr(perm, "chosen_opp", None)
+        return [o for o in reversed(g.stack) if o.controller is ch and getattr(o, "targets", None) and _hits_me(o, ctrl)]
+
+    def _alts(g, obj, t):
+        caster = getattr(obj, "controller", None)
+        if isinstance(t, Player):
+            return [p for p in g.players if p is not t and not p.lost]
+        if isinstance(t, Permanent):
+            return [pm for pl in g.players for pm in pl.battlefield if pm is not t and (
+                pm.is_creature() if t.is_creature() else bool(set(pm.card.types) & set(t.card.types)))
+                and g.can_target(caster, pm)]
+        return []
+
+    def _ask_new(g, perm, ans):
+        # humano: elige los nuevos objetivos al activar (la habilidad resuelve enseguida)
+        ctrl = perm.controller
+        objs = _objs(g, ctrl, perm)
+        if not objs:
+            return None
+        obj = objs[0]
+        for i, t in enumerate(list(obj.targets or ())):
+            if f"t{i}" in ans or not (t is ctrl or getattr(t, "controller", None) is ctrl):
+                continue
+            alts = _alts(g, obj, t)
+            if alts:
+                nm = getattr(getattr(obj, "source", None), "name", "el hechizo")
+                return (f"t{i}", f"{perm.name}: nuevo objetivo para {nm} (ahora: {getattr(t, 'name', '?')})",
+                        [(f"Dejar {getattr(t, 'name', '?')}", t)] + [
+                            ((_cdb()._tgt_label(g, a) if isinstance(a, Permanent) else a.name), a) for a in alts])
+        return None
+
     def _eff_(g, ctrl, perm, targets):
         ch = getattr(perm, "chosen_opp", None)
-        objs = [o for o in reversed(g.stack) if o.controller is ch and getattr(o, "targets", None) and _hits_me(o, ctrl)]
+        objs = _objs(g, ctrl, perm)
         if objs and not getattr(perm, "_grudge_used", False):
             perm._grudge_used = True
             g.log(f"{perm.name}: revela a {ch.name}")
+            hp = ((g._hpref(ctrl) or {}).get("pay") or {}) if hasattr(g, "_hpref") else {}
+            picks = {k: v for k, v in hp.items() if k.startswith("t")}
+            if picks:
+                tg = objs[0].targets
+                for k, v in picks.items():
+                    i = int(k[1:])
+                    if i < len(tg) and v is not tg[i]:
+                        tg[i] = v
+                        g.log(f"nuevo objetivo: {getattr(v, 'name', '?')}")
+                return
             _retarget(g, ctrl, objs[0], only_if=lambda t: t is ctrl or getattr(t, "controller", None) is ctrl)
 
     def _auto(g, perm, caster=None, card=None, **kw):
@@ -2800,8 +2847,13 @@ def _emissary_grudges(card, data, text, m):
             return
         _eff_(g, ctrl, perm, [])
     _chain(card, "on_etb", _choose)
+    def _resp(g, perm, obj):
+        # la ventana de reacción del humano se abre cuando el jugador elegido apunta a él o a lo suyo
+        return getattr(obj, "controller", None) is getattr(perm, "chosen_opp", None) and bool(
+            getattr(obj, "targets", None)) and _hits_me(obj, perm.controller)
     _add_ability(card, {"cost": Cost(0, ()), "tap": False, "once": True, "label": "Revelá al jugador elegido: "
-                        "nuevos objetivos", "effect": _eff_, "target_spec": None, "target_count": 1})
+                        "nuevos objetivos", "effect": _eff_, "target_spec": None, "target_count": 1,
+                        "respond_to": _resp, "pay_ask": _ask_new, "ai": lambda g, me, pm: False})
     _add_trig(card, "opp_cast", _auto)
 
 
@@ -3544,7 +3596,12 @@ def _guardian_archon(card, data, text, m):
         perm._archon_used = True
         g.log(f"{perm.name}: revela a {ch.name}")
         _protect_from_player(g, ctrl, ch)
+        if tgt is None and targets:
+            tgt = targets[0]             # objetivo elegido al activar (humano)
         cands = sorted([pm for pm in ctrl.battlefield], key=lambda pm: -(_cmc(pm) + (pm.power if pm.is_creature() else 0)))
+        if tgt is not None and tgt in cands and targets:
+            _protect_from_player(g, tgt, ch)
+            return
         if tgt is not None and tgt in cands:
             cands = [tgt] + [x for x in cands if x is not tgt]
         _cdb()._choose_tgt(g, ctrl, cands, f"{perm.name}: permanente que gana protección contra {ch.name}",
@@ -3559,9 +3616,14 @@ def _guardian_archon(card, data, text, m):
         if tg:
             _eff_(g, ctrl, perm, [], tgt=next((t for t in tg if isinstance(t, Permanent)), None))
     _chain(card, "on_etb", _choose)
+    def _resp(g, perm, obj):
+        ctrl = perm.controller
+        return getattr(obj, "controller", None) is getattr(perm, "chosen_opp", None) and any(
+            t is ctrl or getattr(t, "controller", None) is ctrl for t in (getattr(obj, "targets", None) or ()))
     _add_ability(card, {"cost": Cost(0, ()), "tap": False, "once": True,
                         "label": "Revelá al jugador elegido: protección contra él", "effect": _eff_,
-                        "target_spec": None, "target_count": 1})
+                        "target_spec": "own_perm", "target_count": 1, "respond_to": _resp,
+                        "ai": lambda g, me, pm: False})
     _add_trig(card, "opp_cast", _auto)
 
 

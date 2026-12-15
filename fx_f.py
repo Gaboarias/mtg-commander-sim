@@ -454,6 +454,7 @@ def _only_before_attackers(card, data, text, m):
     def cond(game, player):
         return not getattr(game, "_combat_on", False) and getattr(game, "_atk_declared_turn", None) != game.turn
     card.cast_only_if = cond
+    card.cast_windows = ("begin_combat",)    # ventana del humano en el turno de un bot
 
 
 @line("you choose which creatures attack this turn.")
@@ -3453,6 +3454,7 @@ def _taigam(card, data, text, m):
 def _combat_opp_turn(card, data, text, m):
     card.cast_only_if = (lambda game, player: bool(getattr(game, "_combat_on", False)) and game.ap() is not player)
     card.combat_only = True
+    card.cast_windows = ("declare_attackers", "end_combat")
 
 
 @line("each player with fewer cards in hand than the player with the most cards in hand draws cards equal to the "
