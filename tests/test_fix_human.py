@@ -423,8 +423,8 @@ def test_night_soil_cost_human_picks_graveyard_and_cards():
 def test_primordial_mist_cost_human_picks_face_down():
     ig, g, me, _ops = _ig()
     mist = _hput(ig, card("Primordial Mist"), me)
-    me.library[:0] = [build("Cheap", "{1}", "Sorcery", "Draw a card."),
-                      build("Pricey", "{5}", "Sorcery", "Draw a card.")]
+    me.library += [build("Cheap", "{1}", "Sorcery", "Draw a card."),
+                   build("Pricey", "{5}", "Sorcery", "Draw a card.")]   # arriba de la biblioteca
     fds = g.manifest(me, 2)
     assert len(fds) == 2
     ig.activate_ability(mist.uid, 0)
