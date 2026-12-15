@@ -4049,6 +4049,25 @@ def _qualified_anthem(t):
     return _qualified_anthem_one(t, _all[0] if _all else None)
 
 
+def _no_abilities(pm):
+    """¿El permanente no tiene habilidades? (Ruxa, Muraganda Petroglyphs, Jasmine Boreal).
+    Sin habilidades impresas en el oráculo (`printed_abilities`, lo marca cardfx), ni
+    palabras clave ganadas; boca abajo / "loses all abilities" / Deworded cuentan como
+    sin habilidades. No llama a `has()` (las concesiones por tipo usan este predicado)."""
+    if pm.abilities_off() or getattr(pm.card, "deworded", False):
+        return True
+    c = pm.card
+    if pm.keywords:
+        return False
+    pa = c.__dict__.get("printed_abilities")
+    if pa is not None:
+        return not pa
+    return not (c.triggers or c.activated_abilities or c.on_etb or c.on_death or c.on_leave
+                or c.static_mod or c.produces or c.loyalty_abilities or getattr(c, "cast_trigger", None)
+                or getattr(c, "prot_from", None) or getattr(c, "kind_grants", None)
+                or getattr(c, "anthem_keywords", None) or getattr(c, "cond_keywords", None))
+
+
 def _qualified_anthem_one(t, m):
     if not m or (not m.group(2) and not m.group(4)) or "until end of turn" in t[m.end():m.end() + 25]:
         return None
@@ -4088,7 +4107,10 @@ def _qualified_anthem_one(t, m):
                 return (0, 0)
             if _q in ("artifact", "enchantment") and _q not in target.card.types:
                 return (0, 0)
-        if _w.startswith("with "):
+        if _w == "with no abilities":
+            if not _no_abilities(target):
+                return (0, 0)            # Ruxa, Muraganda Petroglyphs
+        elif _w.startswith("with "):
             if not all(target.has(k.strip().replace(" ", "_")) for k in _w[5:].split(" and ")):
                 return (0, 0)
         elif _w and target.game is not None:
@@ -22399,7 +22421,7 @@ def keyword_reminders() -> dict:
 def _card_sig(card):
     out = {}
     for k, v in vars(card).items():
-        if k == "name":
+        if k in ("name", "printed_abilities"):     # el texto en sí no es un efecto
             continue
         if callable(v):
             out[k] = "fn"

@@ -10425,10 +10425,13 @@ class Game:
                     self.log(f"Bushido {bu}: {b.name} recibe +{bu}/+{bu}")
         self.sba()
 
-    def _finish_combat(self, declared: list, stop_before_eoc: bool = False):
+    def _finish_combat(self, declared: list, stop_before_eoc: bool = False,
+                       stop_after_first_strike: bool = False):
         """Valida amenaza, aplica daño (primer golpe + normal) y limpia.
-        `stop_before_eoc`: se detiene antes del paso de fin de combate (la capa
-        interactiva abre ahí una ventana y luego llama a `_end_combat_step`)."""
+        `stop_after_first_strike` / `stop_before_eoc`: se detiene tras el paso de daño
+        de primer golpe o antes del paso de fin de combate (la capa interactiva
+        pregunta/abre una ventana ahí y sigue con `_regular_damage_step` /
+        `_end_combat_step`)."""
         self._blocks_done = True             # ya se declararon los bloqueadores
         self._coveted_check(declared)
         for a in declared:
@@ -10455,19 +10458,27 @@ class Game:
         self._combat_block_triggers(declared)
         self._combat_damage(declared, first_strike=True)
         self.sba()
+        if stop_after_first_strike:
+            return
+        self._regular_damage_step(declared, stop_before_eoc)
+
+    def _regular_damage_step(self, declared: list, stop_before_eoc: bool = False):
+        """Paso de daño normal (y luego el fin de combate) de `_finish_combat`."""
         self._combat_damage(declared, first_strike=False)
         self.sba()
         if stop_before_eoc:
             return
         self._end_combat_step(declared)
 
-    def assign_as_unblocked(self, attacker, blockers) -> bool:
+    def assign_as_unblocked(self, attacker, blockers, first_strike=False) -> bool:
         """"You may have it assign its combat damage as though it weren't blocked":
-        decide su controlador. La elección del humano llega en `_unblk_pick` =
-        (combate, sí/no); si no, decide la política (bots)."""
-        pick = attacker.__dict__.get("_unblk_pick")
-        if pick is not None and pick[0] == getattr(self, "_combat_seq", 0):
-            return bool(pick[1])
+        decide su controlador en CADA paso de daño en que la criatura hace daño (doble
+        golpe: dos decisiones). La elección del humano llega en `_unblk_pick` =
+        {(combate, paso): sí/no}; si no, decide la política (bots)."""
+        picks = attacker.__dict__.get("_unblk_pick") or {}
+        key = (getattr(self, "_combat_seq", 0), "first" if first_strike else "regular")
+        if key in picks:
+            return bool(picks[key])
         pol = attacker.controller.policy
         fn = getattr(pol, "assign_as_unblocked", None)
         return True if fn is None else bool(fn(self, attacker.controller, attacker, blockers))
@@ -10553,11 +10564,13 @@ class Game:
             if not blockers:
                 # sin bloquear pega directo; si fue bloqueado pero el bloqueador
                 # murió (p. ej. en el primer golpe), no pasa daño salvo arrolladora
-                if not a.blocked_by or a.has("trample"):
+                if not a.blocked_by or a.has("trample") or (
+                        (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked"))
+                        and self.assign_as_unblocked(a, [], first_strike)):
                     self.deal_damage(a, a.attacking, self.combat_power(a), combat=True)
                 continue
             if (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked")) \
-                    and self.assign_as_unblocked(a, blockers):
+                    and self.assign_as_unblocked(a, blockers, first_strike):
                 self.deal_damage(a, a.attacking, self.combat_power(a), combat=True)
                 continue                 # Thorn Elemental: asigna como si no la bloquearan
             dt = a.has("deathtouch")

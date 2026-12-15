@@ -299,6 +299,74 @@ def test_ruxa_human_may_assign_as_unblocked():
     assert ig.phase == "main"
 
 
+def _ds_human(answers):
+    ig, g, me, (bot,) = _ig()
+    sb = _hput(ig, card("Siege Behemoth"), me)
+    duel = _hput(ig, build("Duelist", "{1}{R}{W}", "Creature — Human Knight", "Double strike", 2, 2,
+                              keywords=["Double strike"]), me)
+    wall = _hput(ig, creature("Wall", "1G", 0, 5), bot)
+    bot.policy.declare_blockers = lambda g, p, inc: [(duel, wall)]
+    life = bot.life
+    ig.attack([sb.uid, duel.uid], g.players.index(bot))
+    asked = []
+    for ans in answers:
+        ch = ig.state()["choice"]
+        assert ch and ch["kind"] == "may" and "Duelist" in ch["prompt"]
+        asked.append(ch["prompt"])
+        _choose_ig(ig, ans)
+    assert ig.state()["choice"] is None and ig.phase == "main"
+    return bot, wall, life, asked
+
+
+def test_double_strike_unblocked_choice_per_damage_step_human():
+    bot, wall, life, asked = _ds_human(["No", "Sí"])
+    assert "primer golpe" in asked[0] and "normal" in asked[1]
+    assert wall.damage == 2 and bot.life == life - 7 - 2
+    bot, wall, life, asked = _ds_human(["Sí", "No"])
+    assert wall.damage == 2 and bot.life == life - 7 - 2
+
+
+def test_double_strike_unblocked_bot_per_step_and_dead_blocker():
+    g, me, ops = new_game()
+    bot = ops[0]
+    sb = put(g, card("Siege Behemoth"), me)
+    ds = put(g, build("Duelist", "{1}{R}{W}", "Creature — Human Knight", "Double strike", 3, 3,
+                     keywords=["Double strike"]), me)
+    for x in (sb, ds):
+        x.summoning_sick = False
+    bear = put(g, creature("Bear", "1G", 2, 2), bot)
+    g.active_index = 0
+    decl = g._declare_attackers(me, [(sb, bot), (ds, bot)])
+    g._apply_block_pairs(decl, [(ds, bear)])
+    life = bot.life
+    g._finish_combat(decl)
+    # primer golpe: mata al oso; paso normal: sin bloqueadores vivos, asigna al jugador
+    assert bear not in bot.battlefield and bot.life == life - 7 - 3
+
+
+def test_no_abilities_statics():
+    import cardsdb
+    g, me, ops = new_game()
+    put(g, card("Ruxa, Patient Professor"), me)
+    bear = put(g, creature("Bear", "1G", 2, 2), me)
+    bird = put(g, build("Bird", "{1}{U}", "Creature — Bird", "Flying", 1, 1), me)
+    obear = put(g, creature("OBear", "1G", 2, 2), ops[0])
+    assert (bear.power, bear.toughness) == (3, 3) and bird.power == 1 and obear.power == 2
+    pet = build("Muraganda Petroglyphs", "{3}{G}", "Enchantment", "Creatures with no abilities get +2/+2.")
+    put(g, pet, ops[0])
+    assert bear.power == 5 and obear.power == 4 and bird.power == 1
+    dew = put(g, build("Muraganda Eldrazi", "{7}{G}{G}", "Creature — Eldrazi", "Devoid (This card has no "
+                       "color.)\nDeworded (This creature counts as having no abilities.)", 6, 6), me)
+    assert cardsdb._no_abilities(dew) and dew.power == 6 + 1 + 2
+    jas = build("Jasmine Boreal of the Seven", "{2}{G}{W}", "Legendary Creature — Human Druid",
+                "{T}: Add {G}{W}. Spend this mana only to cast creature spells with no abilities.\nCreatures you "
+                "control with no abilities can't be blocked by creatures with abilities.", 4, 5)
+    put(g, jas, me)
+    oflier = put(g, build("OBird", "{1}{U}", "Creature — Bird", "Flying", 1, 1), ops[0])
+    assert not g._can_block_evasion(bear, oflier) and g._can_block_evasion(bear, obear)
+    assert g._can_block_evasion(bird, oflier)
+
+
 # ========================================================================= #
 # 3. Costes con elección
 # ========================================================================= #

@@ -2194,14 +2194,20 @@ def _ruthless_winnower(card, data, text, m):
 
 
 def _no_abilities(pm):
-    """¿La criatura no tiene habilidades? (vainilla, ficha sin habilidades o boca abajo)."""
-    if pm.abilities_off():
-        return True
-    c = pm.card
-    return not (pm.keywords or c.triggers or c.activated_abilities or c.on_etb or c.on_death or c.on_leave
-                or c.static_mod or c.produces or c.loyalty_abilities or getattr(c, "cast_trigger", None)
-                or getattr(c, "prot_from", None) or getattr(c, "kind_grants", None)
-                or getattr(c, "anthem_keywords", None) or getattr(c, "cond_keywords", None))
+    """¿La criatura no tiene habilidades? (predicado genérico de cardsdb)."""
+    import cardsdb
+    return cardsdb._no_abilities(pm)
+
+
+@line("creatures you control with no abilities can't be blocked by creatures with abilities.")
+def _jasmine_boreal(card, data, text, m):
+    card.grant_block_ban = (lambda src, attacker, blocker: attacker.controller is src.controller
+                            and _no_abilities(attacker) and not _no_abilities(blocker))
+
+
+@line("deworded")
+def _deworded(card, data, text, m):
+    card.deworded = True                 # "this creature counts as having no abilities"
 
 
 @line("for each creature you control with no abilities, you may have that creature assign its combat damage as though "

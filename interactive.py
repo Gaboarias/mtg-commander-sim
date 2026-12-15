@@ -840,41 +840,89 @@ class InteractiveGame:
             raise _Paused()
         self._combat_damage_step(declared, cont)
 
-    def _combat_damage_step(self, declared, cont):
-        """Antes del daño, el humano decide si sus atacantes bloqueados que pueden
-        "assign combat damage as though it weren't blocked" lo hacen (Ruxa, Siege
-        Behemoth, Thorn Elemental). Los bots lo deciden en el motor (su política)."""
-        g = self.g
+    @staticmethod
+    def _deals_in(pm, step):
+        if step == "first":
+            return pm.has("first_strike") or pm.has("double_strike")
+        return not (pm.has("first_strike") and not pm.has("double_strike"))
+
+    def _unblocked_questions(self, declared, step):
+        """Preguntas "¿asigna como si no estuviera bloqueada?" del humano para los
+        atacantes suyos que hacen daño en el paso `step` ("first"/"regular")."""
         me = self.human()
-        declared = [a for a in declared if a in a.controller.battlefield]
         qs = []
         for k, a in enumerate(declared):
-            if a.controller is not me or a.attacking is None:
+            if a.controller is not me or a.attacking is None or a not in a.controller.battlefield:
+                continue
+            if not a.blocked_by or not self._deals_in(a, step):
+                continue
+            if not (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked")):
                 continue
             blk = [b for b in a.blocked_by if b in b.controller.battlefield]
-            if not blk or not (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked")):
-                continue
             tgt = getattr(a.attacking, "name", "?")
+            paso = " (paso de daño de primer golpe)" if step == "first" else (
+                " (paso de daño normal)" if a.has("double_strike") else "")
+            if blk:
+                why = "está bloqueada por " + ", ".join(f"{b.name} {b.power}/{b.toughness}" for b in blk)
+                no = "No, a los bloqueadores"
+            else:
+                why = "fue bloqueada pero sus bloqueadores ya no están"
+                no = "No, no asigna daño"
             qs.append((f"u{k}", "may",
-                       f"{a.name} ({a.power}/{a.toughness}) está bloqueada por "
-                       f"{', '.join(f'{b.name} {b.power}/{b.toughness}' for b in blk)}: ¿asigna su daño "
-                       f"de combate como si no estuviera bloqueada (a {tgt})?",
-                       [(f"Sí, todo a {tgt}", True), ("No, a los bloqueadores", False)]))
-        if qs:
-            def _fin(ans, _d=declared):
-                seq = getattr(g, "_combat_seq", 0)
-                for k, a in enumerate(_d):
-                    v = ans.get(f"u{k}")
-                    if v is not None:
-                        a._unblk_pick = (seq, bool(v))
-                self._resume_flow(lambda: self._damage_now(_d, cont), cont)
-            self._ask_chain(qs, _fin)
-            raise _Paused()
-        self._damage_now(declared, cont)
+                       f"{a.name} ({a.power}/{a.toughness}) {why}: ¿asigna su daño de combate como si no "
+                       f"estuviera bloqueada (a {tgt}){paso}?",
+                       [(f"Sí, todo a {tgt}", True), (no, False)]))
+        return qs
+
+    def _ask_unblocked(self, declared, step, then, cont):
+        """Pregunta (si hace falta) y sigue con `then()`; si pregunta, lanza _Paused."""
+        qs = self._unblocked_questions(declared, step)
+        if not qs:
+            then()
+            return
+        g = self.g
+
+        def _fin(ans, _d=declared):
+            seq = getattr(g, "_combat_seq", 0)
+            for k, a in enumerate(_d):
+                v = ans.get(f"u{k}")
+                if v is not None:
+                    a.__dict__.setdefault("_unblk_pick", {})[(seq, step)] = bool(v)
+            self._resume_flow(then, cont)
+        self._ask_chain(qs, _fin)
+        raise _Paused()
+
+    def _combat_damage_step(self, declared, cont):
+        """Pasos de daño de combate. Antes de CADA paso en que un atacante del humano
+        que puede "assign combat damage as though it weren't blocked" (Ruxa, Siege
+        Behemoth, Thorn Elemental) hace daño, el humano decide para ese paso (doble
+        golpe: dos decisiones). Los bots deciden en el motor (su política)."""
+        g = self.g
+        declared = [a for a in declared if a in a.controller.battlefield]
+        combatants = list(declared) + [b for a in declared for b in a.blocked_by]
+        if any(self._deals_in(x, "first") for x in combatants if x in x.controller.battlefield):
+            # hay paso de daño de primer golpe: decidir, hacerlo, y después el normal
+            def _first():
+                g._finish_combat(declared, stop_before_eoc=True, stop_after_first_strike=True)
+                g.sba()
+                if len(g.alive()) <= 1:
+                    self._finish()
+                    raise _Paused()
+                self._ask_unblocked(declared, "regular", lambda: self._regular_now(declared, cont), cont)
+            self._ask_unblocked(declared, "first", _first, cont)
+            return
+        self._ask_unblocked(declared, "regular", lambda: self._damage_now(declared, cont), cont)
+
+    def _regular_now(self, declared, cont):
+        self.g._regular_damage_step(declared, stop_before_eoc=True)
+        self._after_damage(declared, cont)
 
     def _damage_now(self, declared, cont):
+        self.g._finish_combat(declared, stop_before_eoc=True)
+        self._after_damage(declared, cont)
+
+    def _after_damage(self, declared, cont):
         g = self.g
-        g._finish_combat(declared, stop_before_eoc=True)
         g.sba()
         if len(g.alive()) <= 1:
             self._finish()
