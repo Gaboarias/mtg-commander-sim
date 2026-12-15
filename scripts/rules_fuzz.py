@@ -47,6 +47,9 @@ class Checker:
             for zname in ("library", "hand", "graveyard", "exile", "command",
                           "impulse", "exile_play"):
                 for c in getattr(p, zname, []):
+                    _xo = getattr(c, "_exile_owner", None)
+                    if zname == "exile_play" and _xo is not None and _xo is not p and c in _xo.exile:
+                        continue         # permiso de jugar una carta exiliada de OTRO (sigue en su exilio)
                     seen.setdefault(id(c), []).append(f"{p.name}.{zname}:{c.name}")
                 for c in getattr(p, zname, []):
                     if getattr(c, "_real", None) is not None:
