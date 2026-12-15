@@ -5581,6 +5581,12 @@ def _wire_aura(card, oracle):
         _fh = perm.__dict__.pop("_force_host", None)     # "put onto the battlefield attached to <X>"
         if _fh is not None and _fh in _fh.controller.battlefield:
             pool = [_fh]
+        _cp = perm.card.__dict__.get("_aura_host_pref")
+        if _fh is None and _cp is not None and _cp is not perm and _cp in _cp.controller.battlefield and (
+                ("artifact" in _cp.card.types) if _ea else
+                ((not _kd or "creature" in _kd) and _cp.is_creature())
+                or any(k != "creature" and k in _cp.card.types for k in (_kd or ()))):
+            pool = [_cp]                          # el objetivo del Aura lanzada (sea de quien sea)
         if not pool:
             if _then is not None:
                 _then()

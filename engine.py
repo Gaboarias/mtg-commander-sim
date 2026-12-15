@@ -6400,6 +6400,9 @@ class Game:
                     g.move_to_battlefield(_tc, player, is_token=True)
                     g.log(f"{player.name}: la copia de {card.name} entra como ficha")
 
+        if targets and isinstance(targets[0], Permanent) and "aura" in {str(x).lower() for x in card.subtypes} \
+                and not card.is_creature():
+            card._aura_host_pref = targets[0]    # 303.4a: el Aura se anexa a lo que apuntó al lanzarse
         spell_obj = StackObject(player, _resolve, source=card, targets=targets,
                                 label=f"spell:{card.name}", chosen_modes=chosen_modes)
         self.stack.append(spell_obj)

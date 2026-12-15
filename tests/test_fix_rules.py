@@ -419,3 +419,46 @@ def test_ground_seal_allows_untargeted_gy_effects():
     eff(g, me)
     run(g)
     assert bd in me.hand                            # no dirigido: sí funciona
+
+
+# --------------------------------------------------------------------------- #
+# 9. Strong Back: el descuento es por OBJETIVO (solo si el Aura apunta a la criatura encantada)
+# --------------------------------------------------------------------------- #
+
+def _strong_back_setup():
+    g, me, ops = new_game()
+    host = put(g, bear("Host"), me)
+    other = put(g, bear("Other"), me)
+    sb = put(g, real("Strong Back"), me)
+    if sb.enchanting is not host:
+        sb.enchanting = host
+    return g, me, ops, host, other
+
+
+def test_strong_back_discount_only_when_targeting_host():
+    g, me, ops, host, other = _strong_back_setup()
+    pac = real("Pacifism")                          # {1}{W}
+    me.hand += [pac]
+    give_lands(g, me, 1, (W,))                      # 1 maná: Pacifism sólo con descuento
+    assert not g.cast(me, pac, targets=[other])     # a otra criatura: paga {1}{W} completo
+    assert pac in me.hand
+    assert g.cast(me, pac, targets=[host])          # a la encantada: {1} menos
+    run(g)
+    pm = next(p for p in me.battlefield if p.name == "Pacifism")
+    assert pm.enchanting is host                    # se anexa a lo que apuntó
+
+
+def test_strong_back_no_discount_without_target_and_no_commit():
+    g, me, ops, host, other = _strong_back_setup()
+    rancor = real("Rancor")                         # {G}
+    assert g.effective_cost(me, rancor).cmc == 1    # sin objetivo: sin descuento ni huésped fijado
+    assert "_aura_host_pref" not in rancor.__dict__
+    theirs = put(g, bear("Theirs", p=5, t=5), ops[0])
+    pac = real("Pacifism")
+    me.hand.append(pac)
+    give_lands(g, me, 2, (W,))
+    assert g.cast(me, pac, targets=[theirs])        # Aura dañina al rival: coste completo
+    run(g)
+    pm = next(p for p in me.battlefield if p.name == "Pacifism")
+    assert pm.enchanting is theirs
+    assert sum(1 for p in me.battlefield if p.card.is_land() and p.tapped) == 2
