@@ -37,7 +37,7 @@ def _cards():
 
 def _mv(c):
     """Valor de maná impreso (no el coste temporal de un lanzamiento gratis)."""
-    k = c.__dict__.get("_printed_cost") if hasattr(c, "__dict__") else None
+    k = c.__dict__.get("_fxb_pcost") if hasattr(c, "__dict__") else None
     cost = k if k is not None else getattr(c, "cost", None)
     return cost.cmc if cost is not None else 0
 
@@ -251,8 +251,8 @@ def _cast_free(game, ctrl, card, owner=None, zone="exile", exile_after=False, co
 
     def go(targets):
         orig = card.cost
-        if card.__dict__.get("_printed_cost") is None:
-            card._printed_cost = orig
+        if card.__dict__.get("_fxb_pcost") is None:
+            card._fxb_pcost = orig
         card._cast_zone = zone
         card._exile_after_cast = bool(exile_after)
         if extra is not None:
@@ -273,7 +273,7 @@ def _cast_free(game, ctrl, card, owner=None, zone="exile", exile_after=False, co
         finally:
             card.cost = orig
             card._cast_zone = None
-            card.__dict__.pop("_printed_cost", None)
+            card.__dict__.pop("_fxb_pcost", None)
             if ok is False:
                 card._exile_after_cast = False
                 if life:
@@ -3909,3 +3909,1234 @@ def _kytheon(card, data, text, m):
             return
         _exile_return_transformed(game, perm)
     _add_trig(card, "end_combat", eoc)
+
+
+# --------------------------------------------------------------------------- #
+# L / M / N / O / P / R
+# --------------------------------------------------------------------------- #
+
+@line("whenever you cast your first instant, sorcery, or villain spell each turn, exile it, then exile cards from the "
+      "top of your library until you exile a nonland card. ~ deals damage to each opponent equal to the difference "
+      "between that spell's mana value and that nonland card's mana value. you may cast that card without paying "
+      "its mana cost.")
+def _lady_loki(card, data, text, m):
+    def pred(c):
+        return _is_IS(c) or "villain" in {s.lower() for s in c.subtypes}
+
+    def on_cast(game, perm, card=None, **kw):
+        ctrl = perm.controller
+        if card is None or not _first_of_turn(game, ctrl, card, pred):
+            return
+        obj = next((o for o in game.stack if getattr(o, "source", None) is card
+                    and str(getattr(o, "label", "")).startswith("spell:")), None)
+        if obj is not None:
+            game.stack.remove(obj)
+            if not getattr(card, "_copy_spell", False):
+                co = game.commander_owner(card)
+                (co.command if co is not None else game.owner_of(card, ctrl).exile).append(card)
+            game.log(f"Lady Loki exilia {card.name} de la pila")
+        hit, rest = _exile_until(game, ctrl, lambda c: not c.is_land())
+        ctrl.exile.extend(rest)
+        if hit is None:
+            return
+        ctrl.exile.append(hit)
+        d = abs(_mv(card) - _mv(hit))
+        for o in game.opponents(ctrl):
+            game.deal_damage(perm, o, d)
+
+        def go():
+            if hit in ctrl.exile:
+                ctrl.exile.remove(hit)
+                _cast_free(game, ctrl, hit, on_fail=lambda: ctrl.exile.append(hit))
+        _may(game, ctrl, f"Lady Loki: ¿lanzar {hit.name} gratis?", go)
+    _add_trig(card, "cast", on_cast)
+
+
+@line("exile the top card of each player's library. until the end of your next turn, you may play those cards, and "
+      "mana of any type can be spent to cast those spells.")
+def _lidless_gaze(card, data, text, m):
+    def eff(game, ctrl, targets=None):
+        for pl in game.players:
+            if pl.lost:
+                continue
+            for c in _exile_top(game, pl, 1):
+                _ep_grant(game, ctrl, c, owner=pl, how="any_color", cond=_until_end_of_next_turn(game, ctrl))
+    card.on_cast_resolve = eff
+
+
+@line("whenever another nontoken creature you control dies, exile ~, then return her to the battlefield transformed "
+      "under her owner's control. if you do, create a 2/2 black zombie creature token.")
+def _liliana_heretical(card, data, text, m):
+    def died(game, perm, subject=None, player=None, self_death=False, **kw):
+        if self_death or subject is None or subject is perm or subject.is_token or player is not perm.controller:
+            return
+        ctrl = perm.controller
+        if _exile_return_transformed(game, perm) is not None:
+            _cards().make_token(game, ctrl, "Zombie", 2, 2, subtypes=("Zombie",), colors=("B",))
+    _add_trig(card, "death", died)
+
+
+@line("whenever ~ attacks, for each card you've discarded this turn, create a token that's a copy of ~, except the "
+      "token isn't legendary. the tokens enter tapped and attacking. exile the tokens at the beginning of the next "
+      "end step.")
+def _living_laser(card, data, text, m):
+    def atk(game, perm, defender=None, **kw):
+        ctrl = perm.controller
+        dn = ctrl.__dict__.get("_disc_n")
+        n = dn[1] if dn and dn[0] == game.turn else 0
+        src = getattr(perm.card, "_real", None) or perm.card
+        for _ in range(n):
+            tok = _token_copy(game, ctrl, src, lambda c: setattr(c, "supertypes", set(c.supertypes) - {"legendary"}))
+            if tok is None:
+                continue
+            _attack_in(game, ctrl, tok, defender)
+            game.delayed_end.append(lambda g, _t=tok: g.exile_permanent(_t, "fin de turno") if _alive_in(g, _t) else None)
+    _add_trig(card, "attacks", atk)
+
+
+@line("as this creature enters, exile an instant or sorcery card from your graveyard.")
+def _living_lore_enter(card, data, text, m):
+    def etb(game, ctrl, perm):
+        pool = [c for c in ctrl.graveyard if _is_IS(c)]
+
+        def go(c):
+            if _gy_exile(game, ctrl, c):
+                _ex_with(perm, c, ctrl)
+                perm._lore = c
+                if getattr(perm.card, "fxb_lore_pt", False):
+                    perm.set_base_pt = (_mv(c), _mv(c))
+        if _human(game, ctrl):
+            perm.temp_pt[1] += 1000
+
+            def go_h(c):
+                perm.temp_pt[1] -= 1000
+                go(c)
+                game.sba()
+            _pick(game, ctrl, "Living Lore: instantáneo/conjuro de tu cementerio a exiliar",
+                  [(f"{c.name} (VM {_mv(c)})", c) for c in pool], go_h,
+                  on_none=lambda: (perm.temp_pt.__setitem__(1, perm.temp_pt[1] - 1000), game.sba()))
+            if not pool:
+                perm.temp_pt[1] -= 1000
+            return
+        if pool:
+            go(max(pool, key=lambda c: (_mv(c), c.on_cast_resolve is not None)))
+    _add_etb(card, etb)
+
+
+@line("~'s power and toughness are each equal to the exiled card's mana value.")
+def _living_lore_pt(card, data, text, m):
+    card.fxb_lore_pt = True
+    card.dyn_power = lambda g, pm: _mv(pm._lore) if getattr(pm, "_lore", None) is not None else 0
+
+
+@line("whenever this creature deals combat damage, you may sacrifice it. if you do, you may cast the exiled card "
+      "without paying its mana cost.")
+def _living_lore_cast(card, data, text, m):
+    def cd(game, perm, **kw):
+        ctrl = perm.controller
+        c = getattr(perm, "_lore", None)
+        if perm.__dict__.get("_lore_cd_turn") == (game.turn, getattr(game, "_dmg_step", 0)) or not _alive_in(game, perm):
+            return
+        perm._lore_cd_turn = (game.turn, getattr(game, "_dmg_step", 0))
+
+        def go():
+            if not _alive_in(game, perm):
+                return
+            game.to_graveyard(perm, "sacrificio (Living Lore)")
+            if c is not None and c in ctrl.exile:
+                def cast():
+                    if c in ctrl.exile:
+                        ctrl.exile.remove(c)
+                        _cast_free(game, ctrl, c, on_fail=lambda: ctrl.exile.append(c))
+                _may(game, ctrl, f"Living Lore: ¿lanzar {c.name} gratis?", cast)
+        _may(game, ctrl, "Living Lore: ¿sacrificarla para lanzar la carta exiliada?", go,
+             auto=lambda: c is not None and c.on_cast_resolve is not None and _mv(c) >= 3)
+    _add_trig(card, "combat_damage_to_player", cd)
+    _add_trig(card, "combat_damage_creature", cd)
+
+
+@line("when this creature enters, you may discard one or more land cards. when you do, return up to that many target "
+      "nonland permanent cards from your graveyard to your hand.")
+def _loamcrafter_faun(card, data, text, m):
+    def etb(game, ctrl, perm):
+        lands = [c for c in ctrl.hand if c.is_land()]
+        if not lands:
+            return
+
+        def disc(sel):
+            n = 0
+            for c in sel:
+                if c in ctrl.hand:
+                    ctrl.hand.remove(c)
+                    game.discard_card(ctrl, c)
+                    n += 1
+            if not n or not _gy_targetable(game):
+                return
+            pool = sorted([c for c in ctrl.graveyard if _is_perm_card(c) and not c.is_land()], key=_value, reverse=True)
+            _pick_cards(game, ctrl, f"Loamcrafter Faun: hasta {n} carta(s) de permanente no tierra a la mano", pool, n,
+                        lambda s2: [(_gy_remove(game, ctrl, c), ctrl.hand.append(c)) for c in s2])
+        onbf = sum(1 for pm in ctrl.battlefield if pm.card.is_land())
+        _pick_cards(game, ctrl, "Loamcrafter Faun: tierras de tu mano a descartar", lands, len(lands), disc,
+                    auto=lambda objs: objs[:max(0, len(objs) - (0 if onbf >= 6 else 1))])
+    _add_etb(card, etb)
+
+
+@line("when ~ enters, look at the top card of each opponent's library and exile those cards face down.")
+def _lobelia(card, data, text, m):
+    def etb(game, ctrl, perm):
+        for o in game.opponents(ctrl):
+            for c in _exile_top(game, o, 1):
+                o.exile.append(c)
+                _ex_with(perm, c, o)
+        game.log("Lobelia exilia boca abajo la carta de arriba de cada rival")
+    _add_etb(card, etb)
+
+
+@line("whenever a creature card is put into an opponent's graveyard from anywhere, you may pay life equal to its mana "
+      "value. if you do, put it onto the battlefield under your control. it's a warlock in addition to its other "
+      "types.")
+def _lorcan(card, data, text, m):
+    def tg(game, perm, card=None, player=None, **kw):
+        ctrl = perm.controller
+        if card is None or player is None or player not in game.opponents(ctrl) or not card.is_creature():
+            return
+        n = _mv(card)
+        if card not in player.graveyard or ctrl.life < n:
+            return
+
+        def go():
+            if card in player.graveyard and ctrl.life >= n:
+                ctrl.life -= n
+                pm = _reanimate(game, ctrl, card, player)
+                if pm is not None:
+                    pm.added_subtypes.add("Warlock")
+        _may(game, ctrl, f"Lorcan: ¿pagar {n} de vida para quedarte con {card.name}?", go,
+             auto=lambda: ctrl.life - n >= 15 and n >= 2)
+    _add_trig(card, "to_graveyard", tg)
+
+
+@line("at the beginning of your upkeep, if there are three or more artifact and/or creature cards in your graveyard, "
+      "this creature becomes prepared.")
+def _lorehold_archivist(card, data, text, m):
+    def up(game, perm, **kw):
+        if sum(1 for c in perm.controller.graveyard if {"artifact", "creature"} & set(c.types)) >= 3:
+            perm._prepared = True
+            game.log(f"{perm.name} queda preparada")
+    _add_trig(card, "upkeep", up)
+
+
+@line("whenever this enchantment or another nonland permanent you control is put into a graveyard from the "
+      "battlefield, each opponent sacrifices a permanent of their choice that shares a card type with it.")
+def _martyrs_bond(card, data, text, m):
+    def punish(game, ctrl, dead):
+        ts = set(dead.card.types) & _PERM_TYPES
+        for o in game.opponents(ctrl):
+            pool = [pm for pm in o.battlefield if set(pm.card.types) & ts]
+            _pick(game, o, f"Martyr's Bond: sacrificá un permanente que comparta tipo con {dead.name}",
+                  [(_cdb()._tgt_label(game, pm), pm) for pm in pool],
+                  lambda pm: game.to_graveyard(pm, "sacrificio (Martyr's Bond)") if _alive_in(game, pm) else None,
+                  auto=lambda objs: min(objs, key=lambda pm: (_mv(pm.card), pm.is_creature() and pm.power)),
+                  kind="sacrifice")
+
+    def other(game, perm, subject=None, player=None, **kw):
+        if subject is None or subject is perm or player is not perm.controller or subject.card.is_land():
+            return
+        punish(game, perm.controller, subject)
+    _add_trig(card, "bf_to_gy", other)
+    _add_trig(card, "self_to_gy", lambda g, perm, **kw: punish(g, perm.controller, perm))
+
+
+@line("sacrifice this creature: draw a card. activate only if an opponent has eight or more cards in their "
+      "graveyard.")
+def _merfolk_windrobber(card, data, text, m):
+    _add_ability(card, {"cost": None, "sacrifice_self": True, "label": "Sacrificarla: robar una carta",
+                        "effect": lambda g, c, pm, t=None: c.draw(1, g),
+                        "only_if": lambda g, p: any(len(o.graveyard) >= 8 for o in g.opponents(p)),
+                        "ai": lambda g, me, pm: True})
+
+
+@line("sacrifice two artifacts: return this card from your graveyard to your hand.")
+def _metalwork_colossus(card, data, text, m):
+    art = lambda pm: "artifact" in pm.card.types  # noqa: E731
+    can, pay = _sac_cost_gy([art, art])
+
+    def eff(game, ctrl, c):
+        if _gy_remove(game, ctrl, c):
+            ctrl.hand.append(c)
+    _add_gy_ability(card, {"cost": None, "label": "Sacrificar dos artefactos: volver a la mano", "can": can,
+                           "pay": pay, "effect": eff,
+                           "ai": lambda g, p, c: sum(1 for pm in p.battlefield if pm.is_token and "artifact"
+                                                     in pm.card.types) >= 2})
+
+
+@line("whenever this creature attacks, exile the top card of each player's library. you may play those cards this "
+      "turn, and you may spend mana as though it were mana of any color to cast those spells.")
+def _mezzio_mugger(card, data, text, m):
+    def atk(game, perm, **kw):
+        ctrl = perm.controller
+        for pl in game.players:
+            if pl.lost:
+                continue
+            for c in _exile_top(game, pl, 1):
+                _ep_grant(game, ctrl, c, owner=pl, how="any_color", until=game.turn)
+    _add_trig(card, "attacks", atk)
+
+
+@line("whenever this creature mutates, exile the top card of each opponent's library face down. you may look at and "
+      "play those cards for as long as they remain exiled.")
+def _mindleecher(card, data, text, m):
+    def om(game, ctrl, perm):
+        for o in game.opponents(ctrl):
+            for c in _exile_top(game, o, 1):
+                _ep_grant(game, ctrl, c, owner=o)
+    card.on_mutate = om
+
+
+@line("for each creature attacking you or a planeswalker you control, create a token that's a copy of that creature "
+      "and that's blocking that creature. exile those tokens at end of combat.")
+def _mirror_match(card, data, text, m):
+    def attackers_of(game, ctrl):
+        return [pm for pl in game.opponents(ctrl) for pm in pl.battlefield
+                if pm.attacking is ctrl or (isinstance(pm.attacking, Permanent) and pm.attacking.controller is ctrl)]
+
+    def eff(game, ctrl, targets=None):
+        toks = []
+        for a in attackers_of(game, ctrl):
+            src = getattr(a.card, "_real", None) or a.card
+            tok = _token_copy(game, ctrl, src)
+            if tok is None:
+                continue
+            game._apply_block_pairs([a], [(a, tok)])
+            toks.append(tok)
+
+        def ex(g, _t=toks):
+            for t in _t:
+                if _alive_in(g, t):
+                    g.exile_permanent(t, "fin del combate")
+        game.__dict__.setdefault("delayed_eoc", []).append(ex)
+    card.on_cast_resolve = eff
+    prev = getattr(card, "cast_only_if", None)
+    card.cast_only_if = lambda g, p, _p=prev: bool(getattr(g, "_combat_on", False)) and bool(
+        attackers_of(g, p)) and (_p is None or _p(g, p))
+
+
+@line("whenever this creature becomes tapped, exile up to one target nonland, nontoken permanent. return that card to "
+      "the battlefield under its owner's control at the beginning of the next end step.")
+def _mistmeadow_vanisher(card, data, text, m):
+    def tapped(game, perm, **kw):
+        ctrl = perm.controller
+        cands = [pm for pl in game.players for pm in pl.battlefield if not pm.card.is_land() and not pm.is_token
+                 and game.can_target(ctrl, pm)]
+
+        def go(t):
+            inf = _flicker(game, t)
+            game.delayed_end.append(lambda g, _i=inf: _unflicker(g, _i))
+        _pick(game, ctrl, "Mistmeadow Vanisher: permanente a exiliar hasta el paso final (o ninguno)",
+              [(_cdb()._tgt_label(game, pm), pm) for pm in cands], go, allow_none=True,
+              auto=lambda objs: max([pm for pm in objs if pm.controller is not ctrl and pm.is_creature()] or [None],
+                                    key=lambda pm: (pm.power + pm.toughness) if pm else -1))
+    _add_trig(card, "becomes_tapped", tapped)
+
+
+@line("whenever ~ deals combat damage to a player, return to the battlefield target creature card in your graveyard "
+      "that was put there from the battlefield this turn.")
+def _moira(card, data, text, m):
+    def cd(game, perm, **kw):
+        ctrl = perm.controller
+        if not _gy_targetable(game):
+            return
+        pool = sorted([c for c in ctrl.graveyard if c.is_creature() and getattr(c, "_left_bf_turn", None) == game.turn],
+                      key=_value, reverse=True)
+        _pick(game, ctrl, "Moira: criatura que murió este turno al campo", [(c.name, c) for c in pool],
+              lambda c: _reanimate(game, ctrl, c), kind="reanimate")
+    _add_trig(card, "combat_damage_to_player", cd)
+
+
+_PERM_KINDS = ("artifact", "battle", "creature", "enchantment", "land", "planeswalker")
+
+
+@line("during each of your turns, you may play a land and cast a permanent spell of each permanent type from your "
+      "graveyard.")
+def _muldrotha(card, data, text, m):
+    def used(game, pm):
+        u = getattr(pm, "_muld", None)
+        if not u or u[0] != game.turn:
+            u = pm._muld = (game.turn, set())
+        return u[1]
+
+    def grant(game, p, c, pm):
+        if game.ap() is not p or not _is_perm_card(c):
+            return None
+        u = used(game, pm)
+        if c.is_land():
+            if "land" in u:
+                return None
+            return {"mode": "gy_cast", "grant": True, "land": True, "after": "graveyard",
+                    "on_play": lambda g, pl, cc, _pm=pm: used(g, _pm).add("land")}
+        free = [t for t in _PERM_KINDS if t != "land" and t in c.types and t not in u]
+        if not free or c.cost is None:
+            return None
+        return {"mode": "gy_cast", "grant": True, "cost": c.cost, "after": "graveyard",
+                "on_play": lambda g, pl, cc, _pm=pm, _t=free[0]: used(g, _pm).add(_t),
+                "on_undo": lambda g, pl, cc, _pm=pm, _t=free[0]: used(g, _pm).discard(_t)}
+    card.gy_cast_grant = grant
+
+
+@line("{1}{g}, return two lands you control to their owner's hand: return this card from your graveyard to your "
+      "hand.")
+def _multani(card, data, text, m):
+    def lands(p):
+        return sorted([pm for pm in p.battlefield if pm.card.is_land()], key=lambda pm: (not pm.tapped, pm.is_token))
+
+    def pay(game, p, c):
+        for pm in lands(p)[:2]:
+            if _alive_in(game, pm):
+                p.battlefield.remove(pm)
+                game.note_departure(pm, "bounced")
+                if not pm.is_token:
+                    game.owner_of(pm.card, p).hand.append(getattr(pm.card, "_real", None) or pm.card)
+
+    def eff(game, ctrl, c):
+        if _gy_remove(game, ctrl, c):
+            ctrl.hand.append(c)
+    _add_gy_ability(card, {"cost": parse_cost("1G"), "label": "Devolver dos tierras: volver a la mano",
+                           "can": lambda g, p, c: len(lands(p)) >= 2, "pay": pay, "effect": eff,
+                           "ai": lambda g, p, c: len(lands(p)) >= 7})
+
+
+@line("this creature must be blocked by exactly one creature if able.")
+def _nacatl_block(card, data, text, m):
+    card.must_be_blocked = True
+    card.max_blockers = 1
+
+
+@line("whenever this creature attacks, create x tokens that are copies of it and that are tapped and attacking, "
+      "where x is the number of creatures defending player controls. exile the tokens at the beginning of the next "
+      "end step.")
+def _nacatl_tokens(card, data, text, m):
+    def atk(game, perm, defender=None, **kw):
+        ctrl = perm.controller
+        dp = defender if isinstance(defender, Player) else getattr(defender, "controller", None)
+        if dp is None:
+            return
+        n = sum(1 for pm in dp.battlefield if pm.is_creature())
+        src = getattr(perm.card, "_real", None) or perm.card
+        for _ in range(n):
+            tok = _token_copy(game, ctrl, src)
+            if tok is None:
+                continue
+            _attack_in(game, ctrl, tok, defender)
+            game.delayed_end.append(lambda g, _t=tok: g.exile_permanent(_t, "fin de turno") if _alive_in(g, _t) else None)
+    _add_trig(card, "attacks", atk)
+
+
+@line("whenever you cast a spell from exile, copy it. you may choose new targets for the copy. if it's a permanent "
+      "spell, the copy gains haste and \"at the beginning of the end step, sacrifice this permanent.\"")
+def _nalfeshnee(card, data, text, m):
+    def fx(game, perm, c):
+        ctrl = perm.controller
+        obj = next((o for o in reversed(game.stack) if getattr(o, "source", None) is c
+                    and str(getattr(o, "label", "")).startswith("spell:")), None)
+        if _is_perm_card(c):
+            def res(g, _c=c, _p=ctrl):
+                tok = _token_copy(g, _p, _c)
+                if tok is None:
+                    return
+                tok.perma_keywords.add("haste")
+
+                def sac(gg, _t=tok):
+                    if _alive_in(gg, _t):
+                        gg.to_graveyard(_t, "sacrificio (fin de turno)")
+                g.delayed_end.append(sac)
+            game.stack.append(StackObject(ctrl, res, source=c, label=f"copy:{c.name}"))
+            game.log(f"Nalfeshnee copia {c.name}")
+        elif obj is not None:
+            game.copy_spell_on_stack(obj, controller=ctrl)
+    _from_exile_triggers_cast_only(card, fx)
+
+
+def _from_exile_triggers_cast_only(card, fn):
+    def on_cast(game, perm, card=None, **kw):
+        if card is not None and getattr(card, "_cast_from", None) == "exile":
+            fn(game, perm, card)
+    _add_trig(card, "cast", on_cast)
+
+
+@line("whenever ~ deals combat damage to a player, exile the top card of each player's library. until end of turn, "
+      "you may play one of those cards. if you cast a spell this way, pay life equal to its mana value rather than "
+      "paying its mana cost.")
+def _nashi(card, data, text, m):
+    def cd(game, perm, **kw):
+        ctrl = perm.controller
+        group = []
+        for pl in game.players:
+            if pl.lost:
+                continue
+            for c in _exile_top(game, pl, 1):
+                group.append((c, pl))
+
+        def onp(g, p, cc, _grp=group):
+            for c, o in _grp:
+                if c is not cc and c in p.exile_play:
+                    p.exile_play.remove(c)
+                    o.exile.append(c)
+        for c, pl in group:
+            _ep_grant(game, ctrl, c, owner=pl, how="life", until=game.turn, on_play=onp)
+    _add_trig(card, "combat_damage_to_player", cd)
+
+
+@line("whenever ~ attacks, exile a number of cards from the top of your library equal to the number of differently "
+      "named tokens you control. during any turn you attacked with a commander, you may play those cards.")
+def _neriv(card, data, text, m):
+    def atk(game, perm, **kw):
+        ctrl = perm.controller
+        n = len({pm.name for pm in ctrl.battlefield if pm.is_token})
+        for c in _exile_top(game, ctrl, n):
+            _ep_grant(game, ctrl, c, cond=lambda g, p, cc: getattr(p, "_cmdr_attack_turn", None) == g.turn)
+    _add_trig(card, "attacks", atk)
+
+
+@line("whenever one or more tokens you control attack a player, exile the top card of your library. during any turn "
+      "you attacked with a token, you may play that card.")
+def _neyali(card, data, text, m):
+    def ya(game, perm, **kw):
+        ctrl = perm.controller
+        toks = [a for a in (getattr(game, "_last_declared", None) or []) if a.controller is ctrl and a.is_token
+                and isinstance(a.attacking, Player)]
+        if not toks:
+            return
+        for c in _exile_top(game, ctrl, 1):
+            _ep_grant(game, ctrl, c, cond=lambda g, p, cc: getattr(p, "_token_attack_turn", None) == g.turn)
+    _add_trig(card, "you_attack", ya)
+
+
+@line("rogue trader — whenever ~ deals combat damage to a player, you may have that player return target permanent "
+      "card from their graveyard to their hand. if you do, that player chooses a permanent card in your graveyard, "
+      "then you put it onto the battlefield under your control.")
+def _neyam(card, data, text, m):
+    def cd(game, perm, defender=None, **kw):
+        ctrl = perm.controller
+        if not isinstance(defender, Player) or not _gy_targetable(game):
+            return
+        theirs = sorted([c for c in defender.graveyard if _is_perm_card(c)], key=_value)
+        mine = [c for c in ctrl.graveyard if _is_perm_card(c)]
+        if not theirs:
+            return
+
+        def ret(c):
+            if not _gy_remove(game, defender, c):
+                return
+            defender.hand.append(c)
+            game.log(f"{defender.name} devuelve {c.name} a su mano (Neyam)")
+            pool = [x for x in ctrl.graveyard if _is_perm_card(x)]
+            _pick(game, defender, f"Neyam Shai Murad: elegí una carta de permanente del cementerio de {ctrl.name}",
+                  [(x.name, x) for x in pool], lambda x: _reanimate(game, ctrl, x),
+                  auto=lambda objs: min(objs, key=_value), kind="reanimate")
+        _pick(game, ctrl, f"Neyam Shai Murad: carta de permanente que {defender.name} devuelve a su mano (o ninguna)",
+              [(c.name, c) for c in theirs], ret, allow_none=True,
+              auto=lambda objs: objs[0] if len(mine) >= 2 and min(_mv(x) for x in mine) >= 2 else None)
+    _add_trig(card, "combat_damage_to_player", cd)
+
+
+@line("{1}, exile two creature cards from a single graveyard: create a 1/1 green saproling creature token.")
+def _night_soil(card, data, text, m):
+    def gy_of(game, perm):
+        ok = [pl for pl in game.players if sum(1 for c in pl.graveyard if c.is_creature()) >= 2]
+        ok.sort(key=lambda pl: pl is perm.controller)
+        return ok[0] if ok else None
+
+    def pay(game, perm):
+        pl = gy_of(game, perm)
+        if pl is None:
+            return
+        for c in sorted([c for c in pl.graveyard if c.is_creature()], key=_value, reverse=pl is not perm.controller)[:2]:
+            _gy_exile(game, pl, c)
+    _add_ability(card, {"cost": parse_cost("1"), "label": "Exiliar dos criaturas de un cementerio: Saproling",
+                        "can": lambda g, pm: gy_of(g, pm) is not None, "pay": pay,
+                        "effect": lambda g, c, pm, t=None: _cards().make_token(g, c, "Saproling", 1, 1,
+                                                                               subtypes=("Saproling",), colors=("G",)),
+                        "ai": lambda g, me, pm: any(sum(1 for c in o.graveyard if c.is_creature()) >= 2
+                                                    for o in g.opponents(me))})
+
+
+@line("this creature and enchanted creature each get +x/+x, where x is the number of creature cards in all "
+      "graveyards.")
+def _nighthowler(card, data, text, m):
+    def sm(src, tgt):
+        g = src.game
+        if g is None:
+            return (0, 0)
+        if tgt is not src and tgt is not getattr(src, "enchanting", None):
+            return (0, 0)
+        if tgt is src and getattr(src, "enchanting", None) is not None:
+            return (0, 0)
+        x = sum(1 for pl in g.players for c in pl.graveyard if c.is_creature())
+        return (x, x)
+    prev = card.static_mod
+    card.static_mod = sm if prev is None else (lambda s, t, _a=prev, _b=sm: tuple(
+        x + y for x, y in zip(_a(s, t) or (0, 0), _b(s, t) or (0, 0))))
+
+
+@line("whenever a land you control enters, if you control seven or more lands, exile ~, then return her to the "
+      "battlefield transformed under her owner's control.")
+def _nissa_vastwood(card, data, text, m):
+    def lf(game, perm, **kw):
+        if sum(1 for pm in perm.controller.battlefield if pm.card.is_land()) >= 7:
+            _exile_return_transformed(game, perm)
+    _add_trig(card, "landfall", lf)
+
+
+@line("put target card from a graveyard on top of its owner's library.")
+def _noxious_revival(card, data, text, m):
+    def eff(game, ctrl, targets=None):
+        if not _gy_targetable(game):
+            return
+        pool = [(c, pl) for pl in game.players for c in pl.graveyard]
+        pool.sort(key=lambda x: (x[1] is ctrl, _value(x[0])), reverse=True)
+
+        def go(co):
+            c, pl = co
+            if _gy_remove(game, pl, c):
+                pl.library.append(c)
+                game.log(f"{c.name} vuelve a la cima de la biblioteca de {pl.name}")
+        _pick(game, ctrl, "Noxious Revival: carta de un cementerio a la cima de la biblioteca de su dueño",
+              [(f"{c.name} · {pl.name}", (c, pl)) for c, pl in pool], go)
+    card.on_cast_resolve = eff
+
+
+@line("at the beginning of each player's upkeep, that player chooses target player who controls more creatures than "
+      "they do and is their opponent. the first player may reveal cards from the top of their library until they "
+      "reveal a creature card. if the first player does, that player puts that card onto the battlefield and all "
+      "other cards revealed this way into their graveyard.")
+def _oath_of_druids(card, data, text, m):
+    def up(game, perm, active=None, **kw):
+        p = active
+        if p is None or p.lost:
+            return
+        mine = sum(1 for pm in p.battlefield if pm.is_creature())
+        if not any(sum(1 for pm in o.battlefield if pm.is_creature()) > mine and not o.has_hexproof()
+                   for o in game.opponents(p)):
+            return
+
+        def go():
+            hit, rest = _exile_until(game, p, lambda c: c.is_creature())
+            for c in rest:
+                c._from_lib_turn = game.turn
+                p.graveyard.append(c)
+                game.emit("to_graveyard", player=p, card=c)
+            if hit is not None:
+                game.move_to_battlefield(hit, p)
+                game.log(f"Oath of Druids: {p.name} pone {hit.name} en el campo")
+        _may(game, p, "Oath of Druids: ¿revelar hasta una criatura y ponerla en el campo?", go,
+             auto=lambda: len(p.library) >= 15)
+    _add_trig(card, "each_upkeep", up)
+
+
+@line("when you cast this spell, reveal cards from the top of your library until you reveal x creature cards. put all "
+      "creature cards revealed this way into your graveyard, then put the rest on the bottom of your library in a "
+      "random order.")
+def _old_stickfingers(card, data, text, m):
+    def ct(game, player, _card=card):
+        x = getattr(_card, "_cast_x", 0) or 0
+        cr, rest = [], []
+        while player.library and len(cr) < x:
+            c = player.library.pop()
+            (cr if c.is_creature() else rest).append(c)
+        for c in cr:
+            c._from_lib_turn = game.turn
+            player.graveyard.append(c)
+            game.emit("to_graveyard", player=player, card=c)
+        _bottom_random(game, player, rest)
+        game.log(f"Old Stickfingers: {len(cr)} criatura(s) al cementerio")
+    card.cast_trigger = ct
+
+
+@line("{2}{r}{w}, tap an untapped rebel you control: return this card from your graveyard to the battlefield tapped.")
+def _otharri(card, data, text, m):
+    def rebels(p):
+        return [pm for pm in p.battlefield if not pm.tapped and pm.has_subtype("Rebel")]
+
+    def pay(game, p, c):
+        r = sorted(rebels(p), key=lambda pm: pm.power)[:1]
+        for pm in r:
+            pm.tapped = True
+
+    def eff(game, ctrl, c):
+        _reanimate(game, ctrl, c, tapped=True)
+    _add_gy_ability(card, {"cost": parse_cost("2RW"), "label": "Girar un Rebelde: volver al campo girada",
+                           "can": lambda g, p, c: bool(rebels(p)), "pay": pay, "effect": eff})
+
+
+@line("exile ~: each creature you control that's an artifact or human gains indestructible until end of turn.")
+def _paladin_danse(card, data, text, m):
+    def eff(game, ctrl, perm, targets=None):
+        for pm in ctrl.creatures():
+            if "artifact" in pm.card.types or pm.has_subtype("Human"):
+                pm.temp_keywords.add("indestructible")
+    _add_ability(card, {"cost": None, "exile_self": True, "label": "Exiliarlo: indestructible a artefactos y Humanos",
+                        "effect": eff,
+                        "ai": lambda g, me, pm: any("wipe" in (getattr(getattr(o, "source", None), "tags", None) or ())
+                                                    for o in g.stack)})
+
+
+@line("commander creatures you own have \"whenever you cast a spell from exile, this creature deals damage equal to "
+      "that spell's mana value to target opponent.\"")
+def _passionate_archaeologist(card, data, text, m):
+    def fx(game, perm, c):
+        ctrl = perm.controller
+        n = _mv(c)
+        for cm in [pm for pm in ctrl.battlefield if pm.is_creature() and ctrl.is_commander(
+                getattr(pm.card, "_real", None) or pm.card) and game.owner_of(pm.card, ctrl) is ctrl]:
+            opps = [o for o in game.opponents(ctrl) if not o.lost and not o.has_hexproof()]
+            _pick(game, ctrl, f"{cm.name}: {n} de daño a un rival", [(o.name, o) for o in opps],
+                  lambda o, _cm=cm: game.deal_damage(_cm, o, n), auto=lambda objs: min(objs, key=lambda o: o.life))
+    _from_exile_triggers_cast_only(card, fx)
+
+
+@line("whenever this creature attacks, create a tapped and attacking token that's a copy of the exiled card, except "
+      "it's an illusion in addition to its other types. sacrifice that token at end of combat.")
+def _phantom_steed(card, data, text, m):
+    def etb(game, ctrl, perm):
+        pool = [pm for pm in ctrl.creatures() if pm is not perm and game.can_target(ctrl, pm)]
+
+        def go(t):
+            real = getattr(t.card, "_real", None) or t.card
+            own = game.owner_of(real, ctrl)
+            tok = t.is_token
+            game.exile_permanent(t, "Phantom Steed")
+            if not tok and real in own.exile:
+                _ex_with(perm, real, own)
+        _pick(game, ctrl, "Phantom Steed: otra criatura tuya a exiliar", [(_cdb()._tgt_label(game, pm), pm)
+                                                                          for pm in pool], go,
+              auto=lambda objs: max(objs, key=lambda pm: (not pm.is_token, pm.card.on_etb is not None, pm.power)))
+    card.on_etb = etb
+
+    def leave(game, ctrl, perm):
+        for c, o in _exiled_with(perm):
+            if _take_from_exile(game, c, o) and not o.lost:
+                game.move_to_battlefield(c, o)
+        perm._exiled_with = []
+    card.on_leave = leave
+
+    def atk(game, perm, defender=None, **kw):
+        ctrl = perm.controller
+        for c, o in _exiled_with(perm)[:1]:
+            tok = _token_copy(game, ctrl, c, lambda x: setattr(x, "subtypes", set(x.subtypes) | {"Illusion"}))
+            if tok is None:
+                continue
+            _attack_in(game, ctrl, tok, defender)
+            game.__dict__.setdefault("delayed_eoc", []).append(
+                lambda g, _t=tok: g.to_graveyard(_t, "sacrificio (fin del combate)") if _alive_in(g, _t) else None)
+    _add_trig(card, "attacks", atk)
+
+
+@line("this creature gets +x/+y, where x is the exiled creature card's power and y is its toughness.")
+def _phyrexian_ingester(card, data, text, m):
+    def etb(game, ctrl, perm):
+        cands = [pm for pl in game.players for pm in pl.battlefield if pm.is_creature() and not pm.is_token
+                 and pm is not perm and game.can_target(ctrl, pm)]
+
+        def go(t):
+            real = getattr(t.card, "_real", None) or t.card
+            own = game.owner_of(real, t.controller)
+            game.exile_permanent(t, "Phyrexian Ingester")
+            if real in own.exile:
+                _ex_with(perm, real, own)
+                perm._ingested = real
+        _pick(game, ctrl, "Phyrexian Ingester: criatura no ficha a exiliar (o ninguna)",
+              [(_cdb()._tgt_label(game, pm), pm) for pm in cands], go, allow_none=True,
+              auto=lambda objs: max([pm for pm in objs if pm.controller is not ctrl] or [None],
+                                    key=lambda pm: (pm.power + pm.toughness) if pm else -1))
+    card.on_etb = etb
+
+    def sm(src, tgt):
+        c = getattr(src, "_ingested", None)
+        if tgt is not src or c is None:
+            return (0, 0)
+        return (c.power or 0, c.toughness or 0)
+    prev = card.static_mod
+    card.static_mod = sm if prev is None else (lambda s, t, _a=prev, _b=sm: tuple(
+        x + y for x, y in zip(_a(s, t) or (0, 0), _b(s, t) or (0, 0))))
+
+
+@line("at the beginning of your upkeep, each player exiles cards from the top of their library until they exile a "
+      "nonland card. an opponent chooses a nonland card exiled this way. you may cast up to two spells from among "
+      "the other cards exiled this way without paying their mana costs.")
+def _plargg_and_nassari(card, data, text, m):
+    def up(game, perm, **kw):
+        ctrl = perm.controller
+        hits = []
+        for pl in game.players:
+            if pl.lost:
+                continue
+            hit, rest = _exile_until(game, pl, lambda c: not c.is_land())
+            pl.exile.extend(rest)
+            if hit is not None:
+                pl.exile.append(hit)
+                hits.append((hit, pl))
+        opps = [o for o in game.opponents(ctrl) if not o.lost]
+        if not hits or not opps:
+            return
+
+        def after_veto(veto):
+            rest = [(c, o) for c, o in hits if c is not veto[0]]
+
+            def casts(sel):
+                for c, o in sel:
+                    if c in o.exile:
+                        o.exile.remove(c)
+                        _cast_free(game, ctrl, c, owner=o, on_fail=lambda _c=c, _o=o: _o.exile.append(_c))
+            _pick_cards(game, ctrl, "Plargg and Nassari: hasta dos hechizos a lanzar gratis", rest, 2, casts,
+                        auto=lambda objs: sorted(objs, key=lambda co: _mv(co[0]), reverse=True)[:2],
+                        label=lambda co: f"{co[0].name} (VM {_mv(co[0])}) · {co[1].name}")
+        chooser = min(opps, key=lambda o: o.life) if not any(_human(game, o) for o in opps) else \
+            next(o for o in opps if _human(game, o))
+        _pick(game, chooser, "Plargg and Nassari: elegí la carta que NO se lanza",
+              [(f"{c.name} (VM {_mv(c)})", (c, o)) for c, o in hits], after_veto,
+              auto=lambda objs: max(objs, key=lambda co: _mv(co[0])))
+    _add_trig(card, "upkeep", up)
+
+
+@line("whenever one or more cards are put into your graveyard from your library, each opponent loses 1 life for each "
+      "card type among those cards.")
+def _polluted_cistern(card, data, text, m):
+    def tg(game, perm, card=None, player=None, **kw):
+        ctrl = perm.controller
+        if card is None or player is not ctrl or getattr(card, "_from_lib_turn", None) != game.turn:
+            return
+        b = getattr(card, "_evt_batch", None)
+        done = perm.__dict__.setdefault("_fxb_batch", set())
+        if b in done:
+            return
+        done.add(b)
+        cs = [c for c in ctrl.graveyard if getattr(c, "_evt_batch", None) == b
+              and getattr(c, "_from_lib_turn", None) == game.turn]
+        n = len({t for c in cs for t in c.types if t in _CARD_TYPES})
+        for o in game.opponents(ctrl):
+            o.life -= n
+        game.log(f"Polluted Cistern: cada rival pierde {n}")
+    _add_trig(card, "to_graveyard", tg)
+
+
+@line("until end of turn, creatures you control gain menace and \"whenever this creature deals combat damage to a "
+      "player, exile the top card of that player's library face down. you may look at and play that card for as long "
+      "as it remains exiled, and you may spend mana as though it were mana of any color to cast that spell.\"")
+def _predators_hour(card, data, text, m):
+    def cd(game, perm, defender=None, **kw):
+        if isinstance(defender, Player):
+            for c in _exile_top(game, defender, 1):
+                _ep_grant(game, perm.controller, c, owner=defender, how="any_color")
+
+    def eff(game, ctrl, targets=None):
+        for pm in ctrl.creatures():
+            pm.temp_keywords.add("menace")
+            pm._gained_triggers = list(pm.__dict__.get("_gained_triggers") or []) + [
+                ("combat_damage_to_player", cd, game.turn)]
+    card.on_cast_resolve = eff
+
+
+@line("if this creature would enter and it wasn't cast or no mana was spent to cast it, exile it instead.")
+def _primeval_spawn(card, data, text, m):
+    card.enter_only_if_paid = True
+
+
+@line("exile a face-down permanent you control face up: you may play that card this turn.")
+def _primordial_mist(card, data, text, m):
+    def fds(perm):
+        return [pm for pm in perm.controller.battlefield if getattr(pm.card, "_fd_kind", None) in (
+            "manifest", "morph", "disguise", "cloak", "face_down", "megamorph")]
+
+    def pay(game, perm):
+        pool = fds(perm)
+        if not pool:
+            return
+        t = max(pool, key=lambda pm: _mv(pm.card._real))
+        real = t.card._real
+        game.exile_permanent(t, "coste (Primordial Mist)")
+        perm._mist_card = real
+
+    def eff(game, ctrl, perm, targets=None):
+        c = perm.__dict__.pop("_mist_card", None)
+        if c is not None and c in ctrl.exile:
+            _ep_grant(game, ctrl, c, until=game.turn)
+    _add_ability(card, {"cost": None, "label": "Exiliar boca arriba un permanente boca abajo: jugarlo este turno",
+                        "can": lambda g, pm: bool(fds(pm)), "pay": pay, "effect": eff,
+                        "ai": lambda g, me, pm: any(me.can_pay(x.card._real.cost) for x in fds(pm)
+                                                    if x.card._real.cost is not None and not x.card._real.is_creature())})
+
+
+@line("pact boon — whenever you play a card from exile, create a treasure token.")
+def _prosper(card, data, text, m):
+    _from_exile_triggers(card, lambda g, perm, c: _cards().make_resource_token(g, perm.controller, "treasure"))
+
+
+@line("when this creature enters or becomes monstrous, exile up to two target artifacts and/or enchantments "
+      "controlled by different players.")
+def _protector_of_the_wastes(card, data, text, m):
+    def run(game, ctrl, perm):
+        sel = []
+
+        def step(pl, nxt):
+            if len(sel) >= 2:
+                nxt()
+                return
+            cands = [pm for pm in pl.battlefield if ({"artifact", "enchantment"} & set(pm.card.types))
+                     and game.can_target(ctrl, pm)]
+            _pick(game, ctrl, f"Protector of the Wastes: artefacto/encantamiento de {pl.name} (o ninguno)",
+                  [(_cdb()._tgt_label(game, pm), pm) for pm in cands], lambda pm: (sel.append(pm), nxt()),
+                  allow_none=True, on_none=nxt,
+                  auto=(lambda objs: max(objs, key=lambda pm: _mv(pm.card))) if pl is not ctrl else (lambda o: None))
+
+        def done():
+            for pm in sel:
+                if _alive_in(game, pm):
+                    game.exile_permanent(pm, "Protector of the Wastes")
+        _seq([p for p in game.players if not p.lost], step, done)
+    _add_etb(card, lambda g, c, pm: run(g, c, pm))
+    _add_trig(card, "monstrous", lambda g, perm, **kw: run(g, perm.controller, perm))
+
+
+def _imprint_from_hand(card, pred, label):
+    """'Imprint — When this artifact enters, you may exile a <X> card from your hand' + '{X}, {T}: Create a token
+    that's a copy of the exiled card. X is the mana value of that card.'"""
+    def etb(game, ctrl, perm):
+        pool = [c for c in ctrl.hand if pred(c)]
+
+        def go(c):
+            if c in ctrl.hand:
+                ctrl.hand.remove(c)
+                ctrl.exile.append(c)
+                _ex_with(perm, c, ctrl)
+                perm._imprinted = c
+                game.log(f"{ctrl.name} imprime {c.name}")
+        _pick(game, ctrl, f"{perm.name}: {label} de tu mano a exiliar (o ninguna)", [(c.name, c) for c in pool], go,
+              allow_none=True, auto=lambda objs: max(objs, key=_value), kind="discard")
+    card.on_etb = etb
+
+    def cost_of(perm):
+        c = getattr(perm, "_imprinted", None)
+        return Cost(_mv(c), ()) if c is not None else None
+
+    def can(game, perm):
+        c = getattr(perm, "_imprinted", None)
+        return c is not None and c in game.owner_of(c, perm.controller).exile and perm.controller.can_pay(cost_of(perm))
+
+    def pay(game, perm):
+        perm.controller.pay(cost_of(perm))
+
+    def eff(game, ctrl, perm, targets=None):
+        c = getattr(perm, "_imprinted", None)
+        if c is not None:
+            _token_copy(game, ctrl, c)
+    abs_ = [ab for ab in (card.activated_abilities or ()) if not (ab.get("tap") and "cop" in (ab.get("label") or "").lower())]
+    card.activated_abilities = tuple(abs_) + ({"cost": None, "tap": True, "label": "{X}: ficha copia de la carta impresa",
+                                               "can": can, "pay": pay, "effect": eff},)
+
+
+@line("imprint — when this artifact enters, you may exile an artifact card from your hand.")
+def _prototype_portal(card, data, text, m):
+    _imprint_from_hand(card, lambda c: "artifact" in c.types, "artefacto")
+
+
+@line("imprint — when this artifact enters, you may exile a creature card from your hand.")
+def _soul_foundry(card, data, text, m):
+    _imprint_from_hand(card, lambda c: c.is_creature(), "criatura")
+
+
+@line("whenever another nontoken elf is put into your graveyard from the battlefield, you may create a 1/1 green elf "
+      "warrior creature token.")
+def _prowess_of_the_fair(card, data, text, m):
+    def tg(game, perm, subject=None, player=None, **kw):
+        ctrl = perm.controller
+        if subject is None or subject is perm or subject.is_token or not subject.has_subtype("Elf"):
+            return
+        if game.owner_of(getattr(subject.card, "_real", None) or subject.card, player) is not ctrl:
+            return
+        _may(game, ctrl, "Prowess of the Fair: ¿crear un Elf Warrior 1/1?",
+             lambda: _cards().make_token(game, ctrl, "Elf Warrior", 1, 1, subtypes=("Elf", "Warrior"), colors=("G",)))
+    _add_trig(card, "bf_to_gy", tg)
+
+
+@line("harbinger of despair — whenever this creature or another nontoken artifact you control is put into a "
+      "graveyard from the battlefield or is put into exile from the battlefield, target opponent loses 1 life and "
+      "you gain 1 life.")
+def _psychomancer(card, data, text, m):
+    def drain(game, ctrl):
+        opps = [o for o in game.opponents(ctrl) if not o.lost and not o.has_hexproof()]
+
+        def go(o):
+            o.life -= 1
+            game.gain_life(ctrl, 1)
+        _pick(game, ctrl, "Psychomancer: rival que pierde 1", [(o.name, o) for o in opps], go,
+              auto=lambda objs: min(objs, key=lambda o: o.life))
+
+    def other(game, perm, subject=None, player=None, **kw):
+        ctrl = perm.controller
+        subj = subject
+        if subj is None or subj is perm or subj.is_token or "artifact" not in subj.card.types:
+            return
+        if (player or subj.controller) is not ctrl:
+            return
+        drain(game, ctrl)
+    _add_trig(card, "bf_to_gy", other)
+    _add_trig(card, "leave", lambda g, perm, subject=None, **kw: other(g, perm, subject=subject,
+                                                                         player=getattr(subject, "controller", None)))
+
+    def self_leave(game, ctrl, perm):
+        real = getattr(perm.card, "_real", None) or perm.card
+
+        def res(g, _c=real, _p=ctrl):
+            own = g.owner_of(_c, _p)
+            if _c in own.graveyard or _c in own.exile:
+                drain(g, _p)
+        if not perm.is_token:
+            game.stack.append(StackObject(ctrl, res, source=perm, label=f"trigger:{perm.name}", kind="trigger"))
+    _add_leave(card, self_leave)
+
+
+@line("you may cast this card from your graveyard by paying {2}{w} rather than paying its mana cost.")
+def _raffines_guidance(card, data, text, m):
+    card.gy_play = {"mode": "gy_cast", "grant": True, "cost": parse_cost("2W"), "after": "graveyard"}
+
+
+@line("whenever one or more pirates you control deal combat damage to a player, exile the top card of that player's "
+      "library. you may cast that card for as long as it remains exiled.")
+def _ramirez_pillager(card, data, text, m):
+    def dmg(game, perm, source=None, target=None, amount=0, combat=False, **kw):
+        ctrl = perm.controller
+        if not combat or amount <= 0 or not isinstance(target, Player) or not isinstance(source, Permanent) \
+                or source.controller is not ctrl or not source.has_subtype("Pirate"):
+            return
+        key = (game.turn, getattr(game, "_dmg_step", 0), id(target))
+        done = perm.__dict__.setdefault("_fxb_batch", set())
+        if key in done:
+            return
+        done.add(key)
+        for c in _exile_top(game, target, 1):
+            _ep_grant(game, ctrl, c, owner=target, kinds=lambda x: not x.is_land())
+    _add_trig(card, "__x_damage", dmg)
+
+
+@line("each noncreature spell you cast from exile has conspire.")
+def _rassilon(card, data, text, m):
+    card.grant_conspire = lambda g, p, c: not c.is_creature() and getattr(c, "_cast_zone", None) == "exile"
+
+
+@line("once during each of your turns, you may cast a spell from among cards in your graveyard that were milled this "
+      "turn.")
+def _raul(card, data, text, m):
+    base = _once_turn_grant(lambda c: True, "_raul_turn")
+
+    def grant(game, p, c, pm):
+        if getattr(c, "_milled_turn", None) != game.turn or c.is_land():
+            return None
+        return base(game, p, c, pm)
+    card.gy_cast_grant = grant
+
+
+@line("plasma incinerator — whenever this creature attacks, if a card is exiled with it, it gets +x/+x until end of "
+      "turn, where x is the power of the exiled card.")
+def _redemptor_dreadnought(card, data, text, m):
+    def ct(game, player, _card=card):
+        pool = [c for c in player.graveyard if c.is_creature()]
+        if not pool:
+            return
+
+        def go(c):
+            if _gy_exile(game, player, c):
+                _card._fallen = c
+        _pick(game, player, "Fallen Warrior: exiliar una criatura de tu cementerio (o ninguna)",
+              [(f"{c.name} ({c.power}/{c.toughness})", c) for c in pool], go, allow_none=True,
+              auto=lambda objs: max(objs, key=lambda c: c.power) if max(c.power for c in objs) >= 3 else None)
+    card.cast_trigger = ct
+    if (card.additional_cost or {}).get("exile_gy"):     # el coste opcional lo paga ct (recuerda qué exilió)
+        card.additional_cost = {k: v for k, v in card.additional_cost.items() if k != "exile_gy"}
+
+    def etb(game, ctrl, perm):
+        c = perm.card.__dict__.pop("_fallen", None)
+        if c is not None and getattr(perm, "_was_cast", False):
+            _ex_with(perm, c, ctrl)
+    _add_etb(card, etb)
+
+    def atk(game, perm, **kw):
+        ex = _exiled_with(perm)
+        if ex:
+            x = ex[0][0].power or 0
+            perm.temp_pt[0] += x
+            perm.temp_pt[1] += x
+    _add_trig(card, "attacks", atk)
+
+
+@line("choose target creature. when that creature dies this turn, return a creature card from its owner's graveyard "
+      "to the battlefield under the control of that creature's owner.")
+def _reincarnation(card, data, text, m):
+    def eff(game, ctrl, targets=None):
+        tg = next((t for t in (targets or []) if isinstance(t, Permanent) and t.is_creature()), None)
+
+        def arm(t):
+            def watch(g, subject, _t=t):
+                if subject is not _t:
+                    return
+                real = getattr(_t.card, "_real", None) or _t.card
+                own = g.owner_of(real, _t.controller)
+                pool = sorted([c for c in own.graveyard if c.is_creature()], key=_value, reverse=True)
+                _pick(g, ctrl, f"Reincarnation: criatura del cementerio de {own.name} al campo",
+                      [(c.name, c) for c in pool], lambda c: _reanimate(g, own, c),
+                      auto=(lambda objs: max(objs, key=_value)) if own is ctrl else (lambda objs: min(objs, key=_value)),
+                      kind="reanimate")
+            game.__dict__.setdefault("_death_watch", []).append((game.turn, ctrl, watch))
+        if tg is not None:
+            arm(tg)
+            return
+        cands = [pm for pl in game.players for pm in pl.battlefield if pm.is_creature() and game.can_target(ctrl, pm)]
+        _pick(game, ctrl, "Reincarnation: criatura elegida", [(_cdb()._tgt_label(game, pm), pm) for pm in cands], arm,
+              auto=lambda objs: min([pm for pm in objs if pm.controller is ctrl] or objs, key=lambda pm: pm.toughness))
+    card.on_cast_resolve = eff
+
+
+@line("whenever this creature attacks, exile up to one target instant or sorcery card from your graveyard and copy "
+      "it. you may cast the copy without paying its mana cost.")
+def _renegade_bull(card, data, text, m):
+    def atk(game, perm, **kw):
+        ctrl = perm.controller
+        if not _gy_targetable(game):
+            return
+        pool = sorted([c for c in ctrl.graveyard if _is_IS(c)], key=_value, reverse=True)
+
+        def go(c):
+            if not _gy_exile(game, ctrl, c):
+                return
+            cp = _dc(game, c)
+            _may(game, ctrl, f"Renegade Bull: ¿lanzar una copia de {c.name} gratis?",
+                 lambda: _cast_free(game, ctrl, cp, copy_spell=True))
+        _pick(game, ctrl, "Renegade Bull: instantáneo/conjuro de tu cementerio a exiliar y copiar (o ninguno)",
+              [(c.name, c) for c in pool], go, allow_none=True)
+    _add_trig(card, "attacks", atk)
+
+
+def _revivify_full(card):
+    def eff(game, ctrl, targets=None):
+        cs = [c for c in ctrl.graveyard if c.is_creature() and getattr(c, "_left_bf_turn", None) == game.turn]
+        r = _roll(game, ctrl, 20) + len(cs)
+        for c in cs:
+            if r >= 15:
+                _reanimate(game, ctrl, c)
+            elif _gy_remove(game, ctrl, c):
+                ctrl.hand.append(c)
+        game.log(f"Revivify ({r}): {len(cs)} criatura(s) {'al campo' if r >= 15 else 'a la mano'}")
+    card.on_cast_resolve = eff
+
+
+@line("roll a d20 and add the number of creature cards in your graveyard that were put there from the battlefield "
+      "this turn.")
+def _revivify_roll(card, data, text, m):
+    _revivify_full(card)
+    card.fxb_revivify = True
+
+
+@line("15+ | return those cards from your graveyard to the battlefield.")
+def _revivify_high(card, data, text, m):
+    _revivify_full(card)
+
+
+@line("at the beginning of combat on your turn, create x tokens that are copies of another target creature you "
+      "control, where x is one plus the number of instant and sorcery spells you've cast this turn. they gain haste. "
+      "exile them at the beginning of the next end step.")
+def _rionya(card, data, text, m):
+    def bc(game, perm, **kw):
+        ctrl = perm.controller
+        log = getattr(ctrl, "_cast_log", None)
+        x = 1 + (sum(1 for c in log[1] if _is_IS(c)) if log and log[0] == game.turn else 0)
+        cands = [pm for pm in ctrl.creatures() if pm is not perm and game.can_target(ctrl, pm)]
+
+        def go(t):
+            src = getattr(t.card, "_real", None) or t.card
+            for _ in range(x):
+                tok = _token_copy(game, ctrl, src)
+                if tok is None:
+                    continue
+                tok.temp_keywords.add("haste")
+                game.delayed_end.append(lambda g, _t=tok: g.exile_permanent(_t, "fin de turno") if _alive_in(g, _t)
+                                        else None)
+        _pick(game, ctrl, f"Rionya: criatura a copiar {x} vez(ces)", [(_cdb()._tgt_label(game, pm), pm) for pm in cands],
+              go, auto=lambda objs: max(objs, key=lambda pm: (pm.card.on_etb is not None, pm.power)))
+    _add_trig(card, "begin_combat", bc)
+
+
+@line("imprint — whenever a player casts an instant or sorcery spell from their hand, exile it instead of putting it "
+      "into a graveyard as it resolves.")
+def _river_song_imprint(card, data, text, m):
+    def hook(game, src, caster, c):
+        if not _is_IS(c) or getattr(c, "_cast_from", None) != "hand":
+            return False
+        own = game.owner_of(c, caster)
+        own.exile.append(c)
+        _ex_with(src, c, own)
+        game.log(f"River Song's Diary exilia {c.name}")
+        return True
+    card.spell_exile_hook = hook
+
+
+@line("at the beginning of your upkeep, if there are four or more cards exiled with this artifact, choose one of them "
+      "at random. you may cast it without paying its mana cost.")
+def _river_song_upkeep(card, data, text, m):
+    def up(game, perm, **kw):
+        ctrl = perm.controller
+        ex = _exiled_with(perm)
+        if len(ex) < 4:
+            return
+        c, o = game.rng.choice(ex)
+
+        def go():
+            if c in o.exile:
+                o.exile.remove(c)
+                _cast_free(game, ctrl, c, owner=o, on_fail=lambda: o.exile.append(c))
+        _may(game, ctrl, f"River Song's Diary: ¿lanzar {c.name} gratis?", go)
+    _add_trig(card, "upkeep", up)
+
+
+@line("whenever a player casts an instant or sorcery spell, exile it instead of putting it into a graveyard as it "
+      "resolves.")
+def _rod_of_absorption(card, data, text, m):
+    def hook(game, src, caster, c):
+        if not _is_IS(c) or getattr(c, "_cast_turn", None) != game.turn:
+            return False
+        own = game.owner_of(c, caster)
+        own.exile.append(c)
+        _ex_with(src, c, own)
+        return True
+    card.spell_exile_hook = hook
+
+
+@line("whenever this creature or another goblin you control dies, exile the top card of your library. if it's a "
+      "goblin creature card, you may cast that card until the end of your next turn.")
+def _rundvelt(card, data, text, m):
+    def died(game, perm, subject=None, player=None, self_death=False, **kw):
+        ctrl = perm.controller
+        if not self_death and (subject is None or player is not ctrl or not subject.has_subtype("Goblin")):
+            return
+        for c in _exile_top(game, ctrl, 1):
+            if c.is_creature() and "goblin" in {s.lower() for s in c.subtypes}:
+                _ep_grant(game, ctrl, c, cond=_until_end_of_next_turn(game, ctrl))
+            else:
+                ctrl.exile.append(c)
+    _add_trig(card, "death", died)
+
+
+@line("return target exiled card with flashback you own to your hand.")
+def _runic_repetition(card, data, text, m):
+    def eff(game, ctrl, targets=None):
+        pool = [c for c in ctrl.exile if (getattr(c, "gy_play", None) or {}).get("mode") == "flashback"]
+
+        def go(c):
+            if c in ctrl.exile:
+                ctrl.exile.remove(c)
+                ctrl.hand.append(c)
+        _pick(game, ctrl, "Runic Repetition: carta exiliada con flashback a tu mano", [(c.name, c) for c in pool], go,
+              auto=lambda objs: max(objs, key=_value))
+    card.on_cast_resolve = eff
+
+
+@line("squad—exile four cards from your graveyard.")
+def _ruthless_radrat(card, data, text, m):
+    card.squad_exile = 4

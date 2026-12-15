@@ -2730,6 +2730,14 @@ class Game:
             (owner.command if self.commander_owner(card) else owner.exile).append(card)
             self.log(f"{card.name} se exilia en vez de entrar (Containment Priest)")
             return None
+        if not is_token and getattr(card, "enter_only_if_paid", False) and not (
+                getattr(card, "_resolving_cast", False) and getattr(card, "_mana_spent", 0) > 0):
+            # Primeval Spawn: "if this creature would enter and it wasn't cast or no mana was spent to cast it,
+            # exile it instead"
+            _ow = self.owner_of(card, player)
+            _ow.exile.append(card)
+            self.log(f"{card.name} se exilia en vez de entrar")
+            return None
         _from_ex = (not is_token) and (bool(card.__dict__.pop("_just_left_exile", False)) or (
             getattr(card, "_resolving_cast", False) and getattr(card, "_cast_from", None) == "exile"))
         if _from_ex and card.is_creature() and getattr(self, "_exile_enter_shuffle_turn", None) == self.turn:
@@ -3412,6 +3420,8 @@ class Game:
         lanzan si pueden pagarla."""
         card._discarded_turn = self.turn
         ctrl.discarded_turn = self.turn
+        _dn = ctrl.__dict__.get("_disc_n")
+        ctrl._disc_n = (self.turn, (_dn[1] if _dn and _dn[0] == self.turn else 0) + 1)   # "each card you've discarded this turn"
         if card.is_creature():
             ctrl._cr_card_gy_turn = self.turn
         if self._x_listen("any_discarded"):
@@ -4447,6 +4457,18 @@ class Game:
         # al entrar crea 1 copia 1/1 (offspring) o una copia por pago (squad).
         card._offspring_paid = False
         card._squad_n = 0
+        _sqx = getattr(card, "squad_exile", 0) or 0       # "Squad—Exile four cards from your graveyard"
+        if _sqx:
+            _gyq = [c for c in player.graveyard if c is not card]
+            _nq = min(3, len(_gyq) // _sqx)
+            for _ in range(_nq):
+                for c in sorted([c for c in player.graveyard if c is not card],
+                                key=lambda c: (c.is_creature(), _cmc_card(c)))[:_sqx]:
+                    player.graveyard.remove(c)
+                    player.exile.append(c)
+                card._squad_n += 1
+            if _nq:
+                self.log(f"{player.name} paga squad {_nq} vez(ces) exiliando del cementerio")
         for _attr in ("offspring_cost", "squad_cost"):
             oc = getattr(card, _attr, None)
             if oc is None or pay_cost is None:
@@ -4658,7 +4680,9 @@ class Game:
                 self.to_graveyard(v, "coste: sacrificio")
         # Conspire: girar dos criaturas que compartan color -> copia
         card._conspired = False
-        if getattr(card, "conspire", False):
+        _gcs = any(getattr(pm.card, "grant_conspire", None) is not None and not pm.abilities_off()
+                   and pm.card.grant_conspire(self, player, card) for pm in player.battlefield)
+        if getattr(card, "conspire", False) or _gcs:     # Rassilon: "each noncreature spell you cast from exile has conspire"
             ident = card.identity()
             cr = [pm for pm in player.creatures() if not pm.tapped and pm.attacking is None
                   and (pm.card.identity() & ident)
@@ -4762,7 +4786,8 @@ class Game:
         storm_copies += 1 if getattr(card, "_conspired", False) else 0
         self.spells_this_turn += 1
         card._cast_turn = self.turn
-        card._cast_from = getattr(card, "_cast_zone", None) or ("hand" if card in player.hand else None)
+        card._cast_from = getattr(card, "_cast_zone", None) or (
+            "command" if from_command else "hand" if getattr(card, "_cast_from_hand", False) else None)
         card.__dict__.pop("_just_left_gy", None)          # lanzada: ya no "entra desde un cementerio"
         card.__dict__.pop("_just_left_exile", None)
         _cl = getattr(player, "_cast_log", None)      # "your first instant or sorcery spell each turn"
@@ -4923,6 +4948,10 @@ class Game:
                 elif buyback_used:
                     player.hand.append(card)
                     g.log(f"{card.name} vuelve a la mano (buyback)")
+                elif any(getattr(_sx.card, "spell_exile_hook", None) is not None and not _sx.abilities_off()
+                         and _sx.card.spell_exile_hook(g, _sx, player, card)
+                         for _pl in g.players for _sx in list(_pl.battlefield)):
+                    pass   # "exile it instead of putting it into a graveyard as it resolves" (Rod of Absorption)
                 else:
                     _gyo = g.owner_of(card, player)
                     _gyo.graveyard.append(card)
@@ -8021,6 +8050,10 @@ class Game:
                              attacks=[{"defender": k, "attackers": v} for k, v in _dmap.items()])
         self._combat_on = bool(declared)         # Marisi: "can't cast spells during combat"
         if declared:
+            if any(p.is_commander(getattr(a.card, "_real", None) or a.card) for a in declared):
+                p._cmdr_attack_turn = self.turn          # "during any turn you attacked with a commander"
+            if any(a.is_token for a in declared):
+                p._token_attack_turn = self.turn         # "during any turn you attacked with a token"
             # "whenever you attack": se dispara al declarar (resuelve en esta misma ventana, y puede
             # poner criaturas "tapped and attacking" en el combate)
             self._last_declared = list(declared)
