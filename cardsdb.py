@@ -16446,6 +16446,10 @@ def _generic_amount_single_core(oracle: str):
         _tapped = bool(m.group(2))
         # "create X Treasure tokens, where X is the number of …" (Dockside)
         xcnt = cnt if (m.group(1) == "x" and cnt is not None) else None
+        # "create a Blood token for each opponent you have" (Arterial Alchemy): una por cada
+        _mfe = re.match(r"\s*for each ([^,.]+)", t[m.end():])
+        if xcnt is None and _mfe and m.group(1) in ("a", "an", "one"):
+            xcnt = _each_count_fn(_mfe.group(1))
 
         def eff(game, ctrl, *_a, _n=min(n, 12), _k=kind, _xc=xcnt, _tp=_tapped):
             k = min(12, max(0, _xc(game, ctrl))) if _xc is not None else _n

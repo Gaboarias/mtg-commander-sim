@@ -633,3 +633,91 @@ def test_sudden_substitution_stolen_rebound_spell_goes_to_owner_graveyard():
     # resuelve para mí con objetivos nuevos; no lo lancé desde MI mano: sin rebound
     assert st in o.graveyard and not any(c is st for _p, c in g.rebound)
     assert o.life == l0 - 2 or any(pm.damage == 2 for pm in o.battlefield)
+
+
+# --------------------------------------------------------------------------- #
+# 16. Arterial Alchemy: una ficha de Blood por cada rival
+# --------------------------------------------------------------------------- #
+
+def test_arterial_alchemy_one_blood_per_opponent():
+    g, me, ops = new_game(n_opp=3)
+    put(g, real("Arterial Alchemy"), me)
+    blood = [pm for pm in me.battlefield if pm.is_token and pm.name == "Blood"]
+    assert len(blood) == 3
+    ops[0].lost = True
+    g2, me2, ops2 = new_game(n_opp=1)
+    put(g2, real("Arterial Alchemy"), me2)
+    assert sum(1 for pm in me2.battlefield if pm.is_token and pm.name == "Blood") == 1
+
+
+# --------------------------------------------------------------------------- #
+# 17. Rayami: protección dinámica de las cartas exiliadas con contador de sangre
+# --------------------------------------------------------------------------- #
+
+def test_rayami_gains_protection_from_blood_exiled_cards():
+    g, me, ops = new_game()
+    ray = put(g, real("Rayami, First of the Fallen"), me)
+    assert "black" not in ray.protections()
+    wk = put(g, real("White Knight"), ops[0])        # first strike, protection from black
+    g.destroy(wk, "test")
+    run(g)
+    assert wk.card in ops[0].exile
+    assert "black" in ray.protections() and ray.has("first_strike")
+    ops[0].exile.remove(wk.card)                     # deja el exilio: se pierde
+    assert "black" not in ray.protections() and not ray.has("first_strike")
+
+
+# --------------------------------------------------------------------------- #
+# 18. Me, the Immortal / Skullbriar: los contadores siguen a la carta salvo mano/biblioteca
+# --------------------------------------------------------------------------- #
+
+def _sk_with_counters(g, me, n=2):
+    sk = real("Skullbriar, the Walking Grave")
+    pm = put(g, sk, me)
+    g.add_counters(pm, "+1/+1", n)
+    return sk, pm
+
+
+def test_skullbriar_keeps_counters_through_graveyard_and_exile():
+    g, me, ops = new_game()
+    sk, pm = _sk_with_counters(g, me)
+    g.destroy(pm, "test")
+    run(g)
+    assert sk in me.graveyard
+    me.graveyard.remove(sk)
+    me.exile.append(sk)                              # cementerio -> exilio: siguen
+    me.exile.remove(sk)
+    pm2 = put(g, sk, me)
+    assert pm2.counters.get("+1/+1") == 2
+
+
+def test_skullbriar_graveyard_to_hand_to_battlefield_clears():
+    g, me, ops = new_game()
+    sk, pm = _sk_with_counters(g, me)
+    g.destroy(pm, "test")
+    run(g)
+    me.graveyard.remove(sk)
+    me.hand.append(sk)                               # cementerio -> mano: se pierden
+    me.hand.remove(sk)
+    pm2 = put(g, sk, me)                             # y no vuelven al entrar desde la mano
+    assert not pm2.counters.get("+1/+1")
+
+
+def test_me_the_immortal_library_and_bounce_clear():
+    g, me, ops = new_game()
+    mi = real("Me, the Immortal")
+    pm = put(g, mi, me)
+    g.add_counters(pm, "+1/+1", 3)
+    assert cardsdb._bounce_pm(g, pm)                 # al campo -> mano
+    assert mi in me.hand
+    me.hand.remove(mi)
+    pm2 = put(g, mi, me)
+    assert not pm2.counters.get("+1/+1")
+    g.add_counters(pm2, "+1/+1", 1)
+    g.destroy(pm2, "test")
+    run(g)
+    me.graveyard.remove(mi)
+    me.library.append(mi)                            # cementerio -> biblioteca: se pierden
+    me.library.remove(mi)
+    pm3 = put(g, mi, me)
+    assert not pm3.counters.get("+1/+1")

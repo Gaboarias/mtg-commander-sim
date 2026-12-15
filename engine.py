@@ -1085,6 +1085,8 @@ def _zstamp(cs, z):
         d = getattr(c, "__dict__", None)
         if d is not None and hasattr(c, "types"):
             d["_zone"] = z
+            if z in ("hand", "library"):
+                d.pop("_kept_ctrs", None)    # "counters remain … other than a hand or library"
 
 
 class _ZoneList(list):
