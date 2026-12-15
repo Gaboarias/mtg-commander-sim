@@ -462,3 +462,33 @@ def test_strong_back_no_discount_without_target_and_no_commit():
     pm = next(p for p in me.battlefield if p.name == "Pacifism")
     assert pm.enchanting is theirs
     assert sum(1 for p in me.battlefield if p.card.is_land() and p.tapped) == 2
+
+
+# --------------------------------------------------------------------------- #
+# 10. Inversion Behemoth: intercambio de F/R en la capa 7e (sigue valiendo si cambian)
+# --------------------------------------------------------------------------- #
+
+def test_inversion_behemoth_switch_is_layer_7e():
+    g, me, ops = new_game()
+    ib = put(g, real("Inversion Behemoth"), me)        # 2/9
+    ib.summoning_sick = False
+    g.emit("begin_combat", player=me)
+    run(g)
+    assert (ib.power, ib.toughness) == (9, 2)
+    ib.temp_pt[0] += 3                                  # +3/+0 después del intercambio
+    assert (ib.power, ib.toughness) == (9, 5)           # se aplica antes del 7e: queda 9/5
+    ib.counters["+1/+1"] = 1
+    assert (ib.power, ib.toughness) == (10, 6)
+    g.turn += 1                                         # fin del turno: deja de aplicarse
+    assert (ib.power, ib.toughness) == (6, 10)
+
+
+def test_switch_target_creature_twice_cancels():
+    g, me, ops = new_game()
+    b = put(g, bear("Wall", p=0, t=4), me)
+    g.switch_pt(b)
+    assert (b.power, b.toughness) == (4, 0) or b not in me.battlefield
+    b2 = put(g, bear("Wall2", p=1, t=4), me)
+    g.switch_pt(b2)
+    g.switch_pt(b2)
+    assert (b2.power, b2.toughness) == (1, 4)

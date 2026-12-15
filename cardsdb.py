@@ -14375,9 +14375,8 @@ def _atomic_effect(text):
             if not pool:
                 return
             pm = pool[0] if tg else max(pool, key=lambda x: x.toughness - x.power)
-            pw, th = pm.power, pm.toughness
-            pm.temp_pt = [pm.temp_pt[0] + th - pw, pm.temp_pt[1] + pw - th]
-            game.log(f"{pm.name} intercambia fuerza y resistencia ({th}/{pw})")
+            game.switch_pt(pm)                   # capa 7e hasta el fin del turno
+            game.log(f"{pm.name} intercambia fuerza y resistencia ({pm.power}/{pm.toughness})")
             game.sba()
         return eff_switch
     if t == "target creature deals damage to itself equal to its power":

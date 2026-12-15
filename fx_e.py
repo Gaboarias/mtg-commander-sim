@@ -4084,10 +4084,10 @@ def _inversion_behemoth(card, data, text, m):
             return
 
         def _switch(c):
-            p_, t_ = c.power, c.toughness
-            c.temp_pt[0] += t_ - p_
-            c.temp_pt[1] += p_ - t_
-            g.log(f"{perm.name}: {c.name} intercambia fuerza y resistencia ({t_}/{p_})")
+            if not g.announce_target(ctrl, c):   # objetivo anunciado (Frost Titan…)
+                return
+            g.switch_pt(c)                       # capa 7e hasta el fin del turno
+            g.log(f"{perm.name}: {c.name} intercambia fuerza y resistencia ({c.power}/{c.toughness})")
         pool = [c for pl in g.players for c in pl.creatures() if g.can_target(ctrl, c)]
         if _human(g, ctrl):
             _cdb()._multi_pick(g, ctrl, f"{perm.name}: criaturas que intercambian F/R",

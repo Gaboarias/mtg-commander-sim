@@ -604,6 +604,25 @@ class Permanent:
 
     @property
     def power(self) -> int:
+        if self.__dict__.get("_pt_switch") and self._pt_switched():
+            return self._raw_toughness()         # 613.4e: P/T intercambiadas (capa 7e)
+        return self._raw_power()
+
+    @property
+    def toughness(self) -> int:
+        if self.__dict__.get("_pt_switch") and self._pt_switched():
+            return self._raw_power()
+        return self._raw_toughness()
+
+    def _pt_switched(self) -> bool:
+        """"Switch power and toughness until end of turn": un número impar de intercambios
+        activos este turno (`_pt_switch` = turnos en que se aplicó cada uno)."""
+        g = self.game
+        sw = [t for t in self.__dict__.get("_pt_switch") or () if g is None or t == g.turn]
+        self.__dict__["_pt_switch"] = sw
+        return len(sw) % 2 == 1
+
+    def _raw_power(self) -> int:
         _dp = getattr(self.card, "dyn_power", None)
         if _dp is not None and getattr(self, "game", None) is not None:
             try:
@@ -616,8 +635,7 @@ class Permanent:
                 - self.counters.get("-1/-1", 0) + self._odd_pt_counters()[0]
                 + self._static_delta()[0] + self.temp_pt[0])
 
-    @property
-    def toughness(self) -> int:
+    def _raw_toughness(self) -> int:
         return (self._base_pt()[1] + self.counters.get("+1/+1", 0)
                 - self.counters.get("-1/-1", 0) + self._odd_pt_counters()[1]
                 + self._static_delta()[1] + self.temp_pt[1])
@@ -9788,6 +9806,11 @@ class Game:
         con `gy_untargetable` activo lo impide."""
         return not any(getattr(pm.card, "gy_untargetable", False) and not pm.abilities_off()
                        for pl in self.players for pm in pl.battlefield)
+
+    def switch_pt(self, perm):
+        """Intercambia fuerza y resistencia de `perm` hasta el fin del turno (capa 7e: se aplica
+        sobre el resultado de todos los demás efectos y sigue valiendo si cambian)."""
+        perm.__dict__.setdefault("_pt_switch", []).append(self.turn)
 
     def stun_locked(self, perm) -> bool:
         """"Stun counters can't be removed from permanents your opponents control":
