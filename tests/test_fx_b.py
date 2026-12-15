@@ -2504,8 +2504,11 @@ def test_warring_triad():
     assert wt.is_creature()
     n0 = len(me.library)
     wt.summoning_sick = False
-    assert me.pay(Cost(0, ("R",)))
-    assert len(me.library) == n0 - 1
+    # "{T}, mill a card: TARGET player adds one mana": tiene objetivo, no es habilidad de maná
+    assert not me.pay(Cost(0, ("R",)))
+    assert g.activate_ability(wt, 0, targets=[me])
+    run(g)
+    assert len(me.library) == n0 - 1 and me.mana_pool == 1
 
 
 def test_theater_of_horrors():

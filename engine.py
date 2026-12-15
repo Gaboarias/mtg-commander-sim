@@ -81,6 +81,14 @@ def _obj_card(src):
 def _obj_colors(card) -> set:
     if card is None:
         return set()
+    _xc = getattr(card, "__dict__", {}).get("_bf_add_colors")
+    if _xc and card.__dict__.get("_zone") == "battlefield":
+        # "… in addition to its other colors" mientras es ESE permanente (se borra al re-entrar)
+        return _obj_colors_base(card) | set(_xc)
+    return _obj_colors_base(card)
+
+
+def _obj_colors_base(card) -> set:
     cols = getattr(card, "colors", None)
     if cols:
         return set(cols)
@@ -353,7 +361,10 @@ class Card:
         return "creature" in self.types
 
     def is_legendary(self) -> bool:
-        return "legendary" in self.supertypes
+        if "legendary" in self.supertypes:
+            return True
+        _lg = self.__dict__.get("legendary_if")  # "becomes a legendary … until end of turn"
+        return bool(_lg is not None and _lg())
 
 
 # --------------------------------------------------------------------------- #
@@ -458,12 +469,37 @@ class Permanent:
     @tapped.setter
     def tapped(self, v):
         old = self.__dict__.get("_tapped", False)
-        self.__dict__["_tapped"] = bool(v)
         g = self.__dict__.get("game")
+        _live = g is not None and self in getattr(self.controller, "battlefield", ())
+        if old and not v and _live and self.counters.get("stun", 0) > 0:
+            # 122.1d: si un permanente con contador de aturdimiento fuera a enderezarse, en su
+            # lugar se le quita uno (en CUALQUIER enderezar). Si no se pueden quitar
+            # ("stun counters can't be removed"), sigue girado.
+            if not g.stun_locked(self):
+                self.counters["stun"] -= 1
+            return
+        self.__dict__["_tapped"] = bool(v)
         if v and not old and g is not None and g.__dict__.get("_any_tap_watch") and g.listens("perm_tapped"):
             # "whenever a creature an opponent controls becomes tapped" (Rhoda): cualquier giro
             g.emit("perm_tapped", player=self.controller, perm=self,
                    declaring=bool(g.__dict__.get("_declaring_attack")))
+        if old and not v and _live:
+            # "whenever ~ becomes untapped": cualquier enderezar, no solo el paso de enderezar
+            _us = g.__dict__.get("_in_untap_step")
+            g._push_self_trigger(self, "untapped", "se endereza (inspired)",
+                                 untap_step=_us is not None and _us is self.controller)
+
+    @property
+    def enchanting(self):
+        return self.__dict__.get("_enchanting")
+
+    @enchanting.setter
+    def enchanting(self, v):
+        old = self.__dict__.get("_enchanting")
+        self.__dict__["_enchanting"] = v
+        g = self.__dict__.get("game")
+        if v is not None and v is not old and g is not None and self in getattr(self.controller, "battlefield", ()):
+            g._emit_attached(self, v)       # "whenever an Aura/Equipment becomes attached to …"
 
     @property
     def cant_block(self) -> bool:
@@ -611,6 +647,25 @@ class Permanent:
 
     @property
     def power(self) -> int:
+        if self.__dict__.get("_pt_switch") and self._pt_switched():
+            return self._raw_toughness()         # 613.4e: P/T intercambiadas (capa 7e)
+        return self._raw_power()
+
+    @property
+    def toughness(self) -> int:
+        if self.__dict__.get("_pt_switch") and self._pt_switched():
+            return self._raw_power()
+        return self._raw_toughness()
+
+    def _pt_switched(self) -> bool:
+        """"Switch power and toughness until end of turn": un número impar de intercambios
+        activos este turno (`_pt_switch` = turnos en que se aplicó cada uno)."""
+        g = self.game
+        sw = [t for t in self.__dict__.get("_pt_switch") or () if g is None or t == g.turn]
+        self.__dict__["_pt_switch"] = sw
+        return len(sw) % 2 == 1
+
+    def _raw_power(self) -> int:
         _dp = getattr(self.card, "dyn_power", None)
         if _dp is not None and getattr(self, "game", None) is not None:
             try:
@@ -623,8 +678,7 @@ class Permanent:
                 - self.counters.get("-1/-1", 0) + self._odd_pt_counters()[0]
                 + self._static_delta()[0] + self.temp_pt[0])
 
-    @property
-    def toughness(self) -> int:
+    def _raw_toughness(self) -> int:
         return (self._base_pt()[1] + self.counters.get("+1/+1", 0)
                 - self.counters.get("-1/-1", 0) + self._odd_pt_counters()[1]
                 + self._static_delta()[1] + self.temp_pt[1])
@@ -967,6 +1021,7 @@ class _GYList(list):
     def __init__(self, owner, items=()):
         super().__init__(items)
         self.owner = owner
+        _zstamp(self, "graveyard")
 
     def _redir(self, c):
         o = self.owner
@@ -991,6 +1046,7 @@ class _GYList(list):
         return False
 
     def _count_in(self, c):
+        _zstamp((c,), "graveyard")
         o = self.owner
         g = o.__dict__.get("_game") if o is not None else None
         if g is not None and hasattr(c, "types"):
@@ -1054,6 +1110,70 @@ class _GYList(list):
         return (_GYList, (self.owner, list(self)))
 
 
+def _zstamp(cs, z):
+    """Marca la zona actual de cada carta (`card._zone`): así el exilio sabe de dónde
+    viene una carta ("put into exile from your hand / library / graveyard / anywhere")."""
+    for c in cs:
+        d = getattr(c, "__dict__", None)
+        if d is not None and hasattr(c, "types"):
+            d["_zone"] = z
+            if z in ("hand", "library"):
+                d.pop("_kept_ctrs", None)    # "counters remain … other than a hand or library"
+            if z not in ("battlefield", "stack") and d.get("_bf_add_types"):
+                # tipos agregados por una estática mientras era hechizo/permanente: fuera, no aplican
+                c.types = set(c.types) - set(d.pop("_bf_add_types"))
+
+
+class _ZoneList(list):
+    """Mano / biblioteca: cada carta que entra queda marcada con la zona (`_zstamp`)."""
+    __slots__ = ("owner",)
+    ZONE = ""
+
+    def __init__(self, owner, items=()):
+        super().__init__(items)
+        self.owner = owner
+        _zstamp(self, self.ZONE)
+
+    def append(self, c):
+        super().append(c)
+        _zstamp((c,), self.ZONE)
+
+    def insert(self, i, c):
+        super().insert(i, c)
+        _zstamp((c,), self.ZONE)
+
+    def extend(self, cs):
+        cs = list(cs)
+        super().extend(cs)
+        _zstamp(cs, self.ZONE)
+
+    def __iadd__(self, cs):
+        self.extend(cs)
+        return self
+
+    def __setitem__(self, i, v):
+        if isinstance(i, slice):
+            v = list(v)
+            super().__setitem__(i, v)
+            _zstamp(v, self.ZONE)
+        else:
+            super().__setitem__(i, v)
+            _zstamp((v,), self.ZONE)
+
+    def __reduce_ex__(self, proto):
+        return (type(self), (self.owner, list(self)))
+
+
+class _HandList(_ZoneList):
+    __slots__ = ()
+    ZONE = "hand"
+
+
+class _LibList(_ZoneList):
+    __slots__ = ()
+    ZONE = "library"
+
+
 class _ExileList(list):
     """Exilio que anota cada carta que llega ("note the mana value of each card as it's put
     into exile", Bell Borca): `game._exiled_log` = [(turno, secuencia, carta)]."""
@@ -1062,9 +1182,14 @@ class _ExileList(list):
     def __init__(self, owner, items=()):
         super().__init__(items)
         self.owner = owner
+        _zstamp(self, "exile")
 
     def _note(self, cs):
         g = self.owner.__dict__.get("_game") if self.owner is not None else None
+        if g is not None:
+            g.note_exiled(cs, owner=self.owner)     # evento de exilio (de dónde vino: `_zone`)
+        else:
+            _zstamp(cs, "exile")
         if g is None or not getattr(g, "_track_exile", False):
             return
         log = g.__dict__.setdefault("_exiled_log", [])
@@ -1087,6 +1212,10 @@ class _ExileList(list):
         cs = list(cs)
         super().extend(cs)
         self._note(cs)
+
+    def __iadd__(self, cs):
+        self.extend(cs)
+        return self
 
     def remove(self, c):
         super().remove(c)
@@ -1111,6 +1240,40 @@ class Player:
     @exile.setter
     def exile(self, v):
         self.__dict__["_ex"] = v if isinstance(v, _ExileList) and v.owner is self else _ExileList(self, v or ())
+
+    # "impulse" y "jugables desde el exilio" también son el exilio: anotan lo que llega
+    @property
+    def impulse(self):
+        return self.__dict__["_imp"]
+
+    @impulse.setter
+    def impulse(self, v):
+        self.__dict__["_imp"] = v if isinstance(v, _ExileList) and v.owner is self else _ExileList(self, v or ())
+
+    @property
+    def exile_play(self):
+        return self.__dict__["_exp"]
+
+    @exile_play.setter
+    def exile_play(self, v):
+        self.__dict__["_exp"] = v if isinstance(v, _ExileList) and v.owner is self else _ExileList(self, v or ())
+
+    # mano y biblioteca marcan la zona de cada carta que entra (origen de un exilio)
+    @property
+    def hand(self):
+        return self.__dict__["_hand"]
+
+    @hand.setter
+    def hand(self, v):
+        self.__dict__["_hand"] = v if isinstance(v, _HandList) and v.owner is self else _HandList(self, v or ())
+
+    @property
+    def library(self):
+        return self.__dict__["_lib"]
+
+    @library.setter
+    def library(self, v):
+        self.__dict__["_lib"] = v if isinstance(v, _LibList) and v.owner is self else _LibList(self, v or ())
 
     @property
     def graveyard(self):
@@ -2094,6 +2257,8 @@ class StackObject:
         if kind == "spell" and label and not label.startswith(("spell:", "copy:", "cipher")):
             kind = "trigger"
         self.kind = kind
+        if kind == "spell" and source is not None and hasattr(source, "types"):
+            _zstamp((source,), "stack")  # el hechizo está en la pila (origen de un exilio posterior)
         self.perm = perm                # permanente fuente si es una habilidad activada
         self.is_copy_ability = is_copy_ability  # la propia habilidad de copia (no copiable)
         self.copied = False             # ya fue copiada (evita copiarla de nuevo)
@@ -2437,11 +2602,18 @@ class Game:
         prev_card = getattr(self, "_fx_card", None)
         if src is not None:
             self._fx_card = getattr(src, "card", src)
+        prev_ro = self.__dict__.get("_resolving_obj")
+        if label.startswith(("ETB", "on_death", "on_leave")):
+            # disparo de entrada / muerte / salida resuelto en línea: es su propia habilidad
+            # (sus objetivos se anuncian contra ella, ver announce_target)
+            self._resolving_obj = StackObject(None, (lambda g: None), source=src,
+                                              label=f"trigger:{label}", kind="trigger")
         try:
             return fn()
         finally:
             self._fx_depth -= 1
             self._fx_card = prev_card
+            self._resolving_obj = prev_ro
 
     # -- logging ---------------------------------------------------------- #
     def log(self, msg: str):
@@ -2875,8 +3047,6 @@ class Game:
         who = kw.get("player")
         if event == "main2":
             self.empty_mana_pools()      # 500.4: terminó la fase de combate
-        if event == "cards_exiled" and self.listens("any_exiled"):
-            self.emit("any_exiled", **kw)          # "whenever one or more cards are put into exile" (de cualquiera)
         for _e in list(getattr(self, "temp_triggers", ()) or ()):
             if _e["event"] == event and not _e["owner"].lost:
                 self.stack.append(StackObject(
@@ -3035,10 +3205,12 @@ class Game:
                 _sow, (lambda g, _cb=_scb, _e=_se, _k=dict(kw): _cb(g, _e, **_k) if _e in g.suspended else None),
                 source=_se["card"], label=f"susp_trigger:{event}:{_se['card'].name}", kind="trigger"))
 
-    def resolve_stack(self):
-        """Vacia la pila en orden LIFO."""
+    def resolve_stack(self, stop=None):
+        """Vacia la pila en orden LIFO (`stop()`: corta antes cuando da True)."""
+        if self.__dict__.get("_exile_pend"):
+            self._flush_exiled()             # exilios hechos fuera de la pila (costes, efectos directos)
         guard = 0
-        while self.stack:
+        while self.stack and not (stop is not None and stop()):
             guard += 1
             if guard > 5000:            # cortafuegos anti-bucle (nunca en juego normal)
                 self.log("aviso: se cortó el vaciado de la pila (límite de seguridad)")
@@ -3059,10 +3231,13 @@ class Game:
             self._fx_card = getattr(_src, "card", _src) if _src is not None else None
             prev_rk = getattr(self, "_res_kind", None)
             self._res_kind = (getattr(obj, "kind", None), obj.controller)
+            prev_ro = self.__dict__.get("_resolving_obj")
+            self._resolving_obj = obj
             try:
                 obj.resolve(self)
             finally:
                 self._res_kind = prev_rk
+                self._resolving_obj = prev_ro
                 self._fx_source = prev
                 self._fx_controller = prev_c
                 self._stack_src = prev_ss
@@ -3241,8 +3416,7 @@ class Game:
             for c in pick:
                 player.graveyard.remove(c)
                 player.exile.append(c)
-            self.log(f"{player.name} reúne evidencia {n}")
-            self.emit("cards_exiled", player=player, count=len(pick))
+            self.log(f"{player.name} reúne evidencia {n}")   # 'cards_exiled': lo emite el exilio
             return True
         if kind == "waterbend":
             pool = sorted((pm for pm in player.battlefield if not pm.tapped and pm.card.produces is None and (
@@ -3434,8 +3608,48 @@ class Game:
 
     def note_hand_exiled(self, player, cards_):
         """Cartas puestas en el exilio desde la mano de `player` (suspender, predecir…)."""
-        if cards_ and self.listens("hand_exiled"):
-            self.emit("hand_exiled", player=player, cards=list(cards_))
+        self.note_exiled(cards_, origin="hand", owner=player)
+
+    def note_exiled(self, cards_, origin=None, owner=None):
+        """Anota cartas que llegan al exilio (cualquier camino: listas de exilio, suspender…).
+        `origin` = zona de la que vienen (por defecto la marca `_zone`: hand / library /
+        graveyard / battlefield / stack). Se emiten en tanda en `_flush_exiled`."""
+        pend = self.__dict__.setdefault("_exile_pend", [])
+        by = getattr(self, "_fx_controller", None)
+        for c in cards_ or ():
+            d = getattr(c, "__dict__", None)
+            if d is None or not hasattr(c, "types"):
+                continue
+            prev = d.get("_zone")
+            if prev == "exile":
+                continue                     # ya estaba en el exilio (otra sublista) o ya anotada
+            d["_zone"] = "exile"
+            pend.append((c, origin or prev or "other", owner, by))
+
+    def _flush_exiled(self):
+        """Emite los eventos de exilio pendientes, una vez por tanda ("one or more cards"):
+        'hand_exiled' (desde la mano, por dueño), 'cards_exiled' (desde biblioteca o
+        cementerio, por dueño) y 'any_exiled' (desde cualquier zona)."""
+        pend = self.__dict__.get("_exile_pend")
+        if not pend:
+            return
+        self._exile_pend = []
+        by_owner = {}
+        for c, origin, owner, by in pend:
+            ow = owner if owner is not None else self.owner_of(c)
+            by_owner.setdefault(id(ow), (ow, []))[1].append((c, origin))
+        for ow, items in by_owner.values():
+            if ow is None or ow.lost:
+                continue
+            hs = [c for c, o in items if o == "hand"]
+            if hs and self.listens("hand_exiled"):
+                self.emit("hand_exiled", player=ow, cards=hs)
+            lg = [c for c, o in items if o in ("library", "graveyard")]
+            if lg and self.listens("cards_exiled"):
+                self.emit("cards_exiled", player=ow, count=len(lg), cards=lg)
+        if self.listens("any_exiled"):
+            self.emit("any_exiled", cards=[c for c, _o, _w, _b in pend],
+                      origins=[o for _c, o, _w, _b in pend])
 
     def note_search(self, player):
         """`player` buscó en su biblioteca ("whenever an opponent searches their library")."""
@@ -3716,6 +3930,12 @@ class Game:
                 perm.counters[_kind] = perm.counters.get(_kind, 0) + _ncol
                 self.log(f"{card.name} entra con {_ncol} contador(es) {_kind} (sunburst/converge)")
             card._sunburst_grant = False
+        # estáticas que cambian lo que entra bajo tu control, YA al entrar ("nonland permanents you
+        # control are enchantments"): enter_static_other(game, src, perm)
+        for _src in list(player.battlefield):
+            _eso = getattr(_src.card, "enter_static_other", None)
+            if _eso is not None and not _src.abilities_off():
+                _eso(self, _src, perm)
         # "each other creature/<tipo> you control enters with N additional <kind> counters" (Arwen,
         # Dragonstorm Globe, Oath of Gideon…): enter_counters_other(game, src, perm, is_token) -> {kind: n}
         for _src in list(player.battlefield):
@@ -3773,6 +3993,11 @@ class Game:
                 perm.counters[_k] = perm.counters.get(_k, 0) + _n
         perm._entered_tapped = perm.tapped       # "enters untapped" (estado al entrar)
         player.battlefield.append(perm)
+        _zstamp((card, getattr(card, "_real", None)) + tuple(getattr(card, "_extra_cards", None) or ()),
+                "battlefield")
+        card.__dict__.pop("_bf_add_colors", None)   # objeto nuevo: no hereda colores agregados
+        if perm.enchanting is not None:          # entra ya anexada: también "becomes attached"
+            self._emit_attached(perm, perm.enchanting)
         if perm.counters and self.listens("counters_put"):   # entrar con contadores = "ponerlos"
             for _k, _v in list(perm.counters.items()):
                 if _v > 0:
@@ -4316,8 +4541,7 @@ class Game:
             self.nonland_left_turn = self.turn
         self.emit("leave", perm=perm)
         self.emit("other_leaves", perm=perm)
-        if self.listens("perm_exiled"):        # "whenever a creature is exiled from the battlefield"
-            self.emit("perm_exiled", perm=perm, by=getattr(self, "_fx_controller", None))
+        self.note_perm_exiled(perm)            # "whenever a creature is exiled from the battlefield"
         if perm.is_token:
             return True
         card = perm.card
@@ -4337,6 +4561,14 @@ class Game:
         else:
             self.owner_of(card, ctrl).exile.append(card)
         return True
+
+    def note_perm_exiled(self, perm, by="fx"):
+        """Un permanente fue exiliado del campo (cualquier camino, también los que no pasan por
+        `exile_permanent`): evento 'perm_exiled'. `by` = quien lo exilia con un hechizo o
+        habilidad (por defecto, el controlador del efecto en curso; None si fue un coste)."""
+        if self.listens("perm_exiled"):
+            self.emit("perm_exiled", perm=perm,
+                      by=getattr(self, "_fx_controller", None) if by == "fx" else by)
 
     def token_trigger_safe(self, perm, reason="") -> bool:
         """The Master, Multiplied: "triggered abilities you control can't cause you to sacrifice or exile
@@ -4701,8 +4933,7 @@ class Game:
             return False
         player.graveyard.remove(card)
         if dest == "exile":
-            player.exile.append(card)
-            self.emit("cards_exiled", player=player, count=1)   # exilio desde el cementerio
+            player.exile.append(card)            # 'cards_exiled': lo emite el exilio (origen cementerio)
         elif dest == "hand":
             player.hand.append(card)
         self.emit("leaves_graveyard", player=player, card=card)
@@ -5238,6 +5469,7 @@ class Game:
 
     def sba(self):
         self._flush_gy_left()
+        self._flush_exiled()
         self._assign_sectors()
         if getattr(self, "_any_sgrant", False):
             self._sync_static_grants()
@@ -5677,6 +5909,8 @@ class Game:
                 self._no_cast_types.remove(_nc)
             elif card.types & _types:
                 return False             # "players can't cast creature or planeswalker spells until …"
+        if getattr(card, "gy_target_only", False) and not self.gy_targetable():
+            return False                 # sus únicos objetivos serían cartas en cementerios
         _coi = getattr(card, "cast_only_if", None)
         if _coi is not None:
             try:
@@ -6350,7 +6584,14 @@ class Game:
                     cast_x = _f(self, _src, player, card, cast_x)    # "double the value of X"
         card._cast_x = cast_x            # las copias del hechizo conservan su X
 
+        _caster = player
+
         def _resolve(g):
+            nonlocal player, targets
+            # el hechizo resuelve para quien lo CONTROLA ahora y con sus objetivos actuales
+            # (Sudden Substitution cambia el control; "choose new targets" cambia objetivos)
+            player = spell_obj.controller or player
+            targets = spell_obj.targets
             prev_x = g.spell_x
             g.spell_x = cast_x
             prev_rc = getattr(g, "_resolving_card", None)
@@ -6457,7 +6698,7 @@ class Game:
                 # Rebound: lanzada desde la mano -> al exilio y en tu próximo
                 # mantenimiento se lanza gratis.
                 if ((getattr(card, "rebound", False) or getattr(card, "_rebound_once", False))
-                        and getattr(card, "_cast_from_hand", False)
+                        and getattr(card, "_cast_from_hand", False) and player is _caster
                         and not getattr(card, "_exile_after_cast", False)):
                     card._cast_from_hand = False
                     card._rebound_once = False
@@ -6474,14 +6715,14 @@ class Game:
                     g.log(f"{card.name} se exilia tras lanzarse desde el cementerio")
                 elif getattr(card, "_shuffle_after_cast", False):   # "shuffle ~ into its owner's library"
                     card._shuffle_after_cast = False
-                    player.library.append(card)
-                    g.rng.shuffle(player.library)
+                    g.owner_of(card, player).library.append(card)
+                    g.rng.shuffle(g.owner_of(card, player).library)
                 elif getattr(card, "_hand_after_cast", False):      # "return ~ to its owner's hand"
                     card._hand_after_cast = False
-                    player.hand.append(card)
-                # Buyback: vuelve a la mano en vez de al cementerio.
+                    g.owner_of(card, player).hand.append(card)
+                # Buyback: vuelve a la mano (de su DUEÑO) en vez de al cementerio.
                 elif buyback_used:
-                    player.hand.append(card)
+                    g.owner_of(card, player).hand.append(card)
                     g.log(f"{card.name} vuelve a la mano (buyback)")
                 elif any(getattr(_sx.card, "spell_exile_hook", None) is not None and not _sx.abilities_off()
                          and _sx.card.spell_exile_hook(g, _sx, player, card)
@@ -6506,8 +6747,12 @@ class Game:
                     g.move_to_battlefield(_tc, player, is_token=True)
                     g.log(f"{player.name}: la copia de {card.name} entra como ficha")
 
+        if targets and isinstance(targets[0], Permanent) and "aura" in {str(x).lower() for x in card.subtypes} \
+                and not card.is_creature():
+            card._aura_host_pref = targets[0]    # 303.4a: el Aura se anexa a lo que apuntó al lanzarse
         spell_obj = StackObject(player, _resolve, source=card, targets=targets,
                                 label=f"spell:{card.name}", chosen_modes=chosen_modes)
+        spell_obj._follows_ctrl = True         # resuelve con su controlador / objetivos actuales
         self.stack.append(spell_obj)
         self._targeted_triggers(player, targets, spell=True)
         # Ripple N: revelá N de arriba; las del mismo nombre se lanzan gratis
@@ -6590,6 +6835,8 @@ class Game:
         vez por turno. 'Activate only if …': la condición."""
         if perm.aura_flag("aura_no_activate"):
             return False                 # "its activated abilities can't be activated"
+        if ab.get("gy_target_only") and not self.gy_targetable():
+            return False                 # sus únicos objetivos serían cartas en cementerios
         if "artifact" in perm.card.types and any(getattr(pm.card, "artifact_act_off", False) and not pm.abilities_off()
                                                  for pl in self.players for pm in pl.battlefield):
             return False                 # Null Rod / Stony Silence
@@ -6637,6 +6884,38 @@ class Game:
             if getattr(perm, "_abil_used", None) is None:
                 perm._abil_used = {}
             perm._abil_used[index] = True if ab.get("once") else self.turn
+
+    def announce_target(self, ctrl, t) -> bool:
+        """Una habilidad DISPARADA elige su objetivo al resolverse (los efectos eligen recién
+        ahí): se anuncia como si se hubiera elegido al ponerla en la pila. Se emiten los
+        eventos de "becomes the target" (opp_targets, valiant, crimen…) con la habilidad en
+        la pila, y lo que eso dispara se resuelve antes que ella (Frost Titan, Diffusion
+        Sliver…). Devuelve False si la habilidad quedó contrarrestada: el efecto no se aplica.
+        Disparos en línea (entrar / morir / dejar el campo, `_run_fx`) son su propia habilidad."""
+        if not isinstance(t, (Player, Permanent)) or self.__dict__.get("_announce_off"):
+            return True
+        obj = self.__dict__.get("_resolving_obj")
+        if obj is None or getattr(obj, "kind", None) != "trigger":
+            return True                      # hechizos / activadas: anunciados al apilarse
+        if obj.controller is None:
+            obj.controller = ctrl            # disparo en línea: lo controla quien elige
+        if obj.__dict__.get("_ann_countered"):
+            return False
+        ann = obj.__dict__.setdefault("_announced", set())
+        if id(t) in ann:
+            return True
+        ann.add(id(t))
+        self.stack.append(obj)
+        try:
+            self._targeted_triggers(ctrl, [t], spell=False)
+            self.resolve_stack(stop=lambda: obj not in self.stack or self.stack[-1] is obj)
+        finally:
+            ok = obj in self.stack
+            if ok:
+                self.stack.remove(obj)
+        if not ok:
+            obj._ann_countered = True
+        return ok
 
     def _targeted_triggers(self, caster, targets, spell=True):
         """Heroic ('whenever you cast a spell that targets ~') y valiant ('becomes
@@ -7192,6 +7471,7 @@ class Game:
                 ctrl.battlefield.remove(perm)
                 if not perm.is_token and not ctrl.is_commander(perm.card):
                     ctrl.exile.append(perm.card)
+                self.note_perm_exiled(perm, by=None)
                 self.log(f"{ctrl.name} exilia {perm.name} (coste)")
         self.log(f"{ctrl.name}: {perm.name} activa «{ab.get('label', '')}»")
         self.note_ability(perm.card, f"habilidad: {ab.get('label', '')}", controller=ctrl)
@@ -7216,8 +7496,8 @@ class Game:
                 if _eff:
                     g.last_ability = {
                         "source": _p.card, "perm": _p, "label": _ab.get("label", ""),
-                        "run": (lambda gg, __e=_eff, __c=_c, __p=_p, __tg=_tg:
-                                __e(gg, __c, __p, list(__tg))),
+                        "run": (lambda gg, __e=_eff, __c=_c, __p=_p, __tg=_tg, __x=_x:
+                                gg._run_with_x(__x, lambda: __e(gg, __c, __p, list(__tg)))),
                     }
 
         _mana_ab = bool(ab.get("mana_ab") or ab.get("mana_ability"))
@@ -7230,6 +7510,7 @@ class Game:
                 label=f"ability:{perm.name}:{ab.get('label', '')}", kind="ability",
                 perm=perm, is_copy_ability=is_copy))
             obj = self.stack[-1]
+            obj.x_value = xv                 # las copias de la habilidad conservan su X
         # "whenever you activate an ability …" (dueño del permanente que observa) y
         # "whenever an ability of equipped creature is activated" (equipo anexado):
         # el disparo recibe la habilidad, su objeto en la pila y lo pagado
@@ -7402,12 +7683,23 @@ class Game:
         label = getattr(obj, "label", "")
 
         def _resolve(g, _r=obj.resolve):
-            _r(g)   # re-ejecuta el efecto de la habilidad copiada
+            _r(g)   # re-ejecuta el efecto de la habilidad copiada (con su mismo X)
 
         self.stack.append(StackObject(
             ctrl, _resolve, source=src, label=f"copy:{label}", kind="ability",
             perm=getattr(obj, "perm", None)))
+        self.stack[-1].x_value = getattr(obj, "x_value", 0)
         self.log(f"{ctrl.name} copia la habilidad ({label})")
+
+    def _run_with_x(self, x, fn):
+        """Corre `fn` con el X de una habilidad activada (`_ability_x`): las copias conservan
+        el X de la original (regla 707.10)."""
+        prev = self.__dict__.get("_ability_x", 0)
+        self._ability_x = x or 0
+        try:
+            return fn()
+        finally:
+            self._ability_x = prev
 
     def copy_last_ability(self, ctrl):
         """Copia (vuelve a ejecutar) la última habilidad COPIABLE resuelta —
@@ -8766,8 +9058,8 @@ class Game:
             if not p.library:
                 break
             if dread:
-                look = p.library[:2]
-                del p.library[:2]
+                look = p.library[-2:][::-1]          # las dos de ARRIBA (tope = final)
+                del p.library[-2:]
                 pick = max(look, key=lambda c: (c.is_creature(), c.power + c.toughness))
                 for c in look:
                     if c is not pick:
@@ -8775,7 +9067,7 @@ class Game:
                         self.emit("to_graveyard", player=p, card=c)
                 card = pick
             else:
-                card = p.library.pop(0)
+                card = p.library.pop()               # la de ARRIBA (tope = final)
             px = self._face_down_proxy(card, p, kind)
             perm = self.move_to_battlefield(px, p)
             if perm is not None:
@@ -9687,6 +9979,7 @@ class Game:
             return
         victim = min(pool, key=lambda pm: (not pm.is_token, pm.power + pm.toughness))
         ctrl.battlefield.remove(victim)
+        self.note_perm_exiled(victim, by=ctrl)
         if not victim.is_token:
             card = getattr(victim.card, "_real", None) or victim.card
             ctrl.exile.append(card)
@@ -9848,6 +10141,29 @@ class Game:
         if n != cur or chooser is player or chooser.lost:
             return None
         return fn
+
+    def gy_targetable(self) -> bool:
+        """"Cards in graveyards can't be the targets of spells or abilities": algún permanente
+        con `gy_untargetable` activo lo impide."""
+        return not any(getattr(pm.card, "gy_untargetable", False) and not pm.abilities_off()
+                       for pl in self.players for pm in pl.battlefield)
+
+    def switch_pt(self, perm):
+        """Intercambia fuerza y resistencia de `perm` hasta el fin del turno (capa 7e: se aplica
+        sobre el resultado de todos los demás efectos y sigue valiendo si cambian)."""
+        perm.__dict__.setdefault("_pt_switch", []).append(self.turn)
+
+    def stun_locked(self, perm) -> bool:
+        """"Stun counters can't be removed from permanents your opponents control":
+        algún rival del controlador de `perm` tiene `stun_lock_opp` activo."""
+        return any(getattr(x.card, "stun_lock_opp", False) and not x.abilities_off()
+                   for o in self.opponents(perm.controller) for x in o.battlefield)
+
+    def _emit_attached(self, att, host):
+        """Evento genérico "attached" (aura/equipo/fortificación `att` se anexa a `host`,
+        al entrar anexada o después): los disparos lo reciben como subject=att, host=host."""
+        if self.listens("attached"):
+            self.emit("attached", player=att.controller, perm=att, host=host)
 
     def untap_locked(self, perm) -> bool:
         """"doesn't untap during its controller's untap step for as long as you control
@@ -10904,7 +11220,6 @@ class Game:
                     for pm in _q.battlefield:      # Drumbellower: sus criaturas se enderezan en cada turno
                         if pm.is_creature() and not pm.aura_flag("aura_no_untap"):
                             pm.tapped = False
-        _was_tapped = [pm for pm in p.battlefield if pm.tapped]
         _gnu = {getattr(pm.card, "global_no_untap", None) for pl in self.players for pm in pl.battlefield
                 if getattr(pm.card, "global_no_untap", None) and not pm.abilities_off()}
 
@@ -10920,6 +11235,7 @@ class Game:
                     return True
             return False
         _skip_u = p.__dict__.get("_skip_untap", 0) > 0     # "skips their next untap step" (Brine Elemental)
+        self._in_untap_step = p              # "becomes untapped during your untap step"
         if _skip_u:
             p._skip_untap -= 1
             self.log(f"{p.name} salta su paso de enderezar")
@@ -10932,8 +11248,7 @@ class Game:
                     getattr(perm, "_untap_locks", None) and self.untap_locked(perm)):
                 pass                         # "doesn't untap during its controller's untap step"
             elif perm.tapped and perm.counters.get("stun", 0) > 0:
-                if not any(getattr(x.card, "stun_lock_opp", False) and not x.abilities_off()
-                           for o in self.opponents(p) for x in o.battlefield):
+                if not self.stun_locked(perm):
                     perm.counters["stun"] -= 1   # contador de aturdimiento: se quita en vez de enderezar
             elif getattr(perm, "frozen", False):
                 perm.frozen = False          # "no se endereza en su próximo enderezar": salta uno
@@ -10946,9 +11261,7 @@ class Game:
             perm.activated_this_turn = False
         p.lands_played = 0
         p.draws_this_turn = 0
-        for pm in _was_tapped:
-            if not pm.tapped and pm in p.battlefield:
-                self._push_self_trigger(pm, "untapped", "se endereza (inspired)")
+        self._in_untap_step = None           # (el disparo "untapped" lo encola el setter de tapped)
         # día/noche: la regla mira los hechizos del turno ANTERIOR, así que se
         # evalúa antes de reiniciar el contador de hechizos.
         self._update_day_night(p)
@@ -11260,6 +11573,7 @@ class Game:
                         owner.battlefield.remove(perm)
                         if not perm.is_token:     # una ficha exiliada deja de existir
                             owner.exile.append(card)
+                        self.note_perm_exiled(perm, by=owner)
                         self.log(f"{card.name} se exilia (fin de turno)")
                         break
             pend.clear()

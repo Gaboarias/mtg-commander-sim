@@ -151,6 +151,8 @@ def _pick(game, ctrl, prompt, options, fn, allow_none=False, on_none=None, auto=
         if on_none is not None:
             on_none()
         return
+    if kind in ("etb_target", "player_target"):
+        fn = _cdb()._announced(game, ctrl, fn, opp_only=True)   # disparos: anuncian su objetivo
     if _human(game, ctrl):
         cdb = _cdb()
         cdb._route_choice(game, ctrl, lambda: cdb._human_target_choice(
@@ -390,8 +392,7 @@ def _reanimate(game, ctrl, card, owner=None, tapped=False):
 
 def _gy_targetable(game):
     """Dennick / Ground Seal: 'cards in graveyards can't be the targets of spells or abilities'."""
-    return not any(getattr(pm.card, "gy_untargetable", False) and not pm.abilities_off()
-                   for pl in game.players for pm in pl.battlefield)
+    return game.gy_targetable()
 
 
 def _ex_with(perm, card, owner):
@@ -2882,7 +2883,7 @@ def _ghouls_night_out(card, data, text, m):
                 if pm is None:
                     continue
                 pm.added_subtypes.add("Zombie")
-                pm._extra_colors = {"B"}
+                pm.card.__dict__["_bf_add_colors"] = {"B"}   # negras además de sus otros colores
                 _decayed(game, pm)
         _seq([p for p in game.players if not p.lost], step, done)
     card.on_cast_resolve = eff
@@ -3096,7 +3097,7 @@ def _graywaters_fixer(card, data, text, m):
             tok.temp_keywords.add("haste")
             tok.summoning_sick = False
             tok.must_attack = True
-            tok._must_attack_player = o
+            tok._forced_def = (game.turn, o)   # "attacks THAT opponent this turn if able"
             game.delayed_end.append(lambda g, _t=tok: (g.to_graveyard(_t, "encore")
                                                      if _t in _t.controller.battlefield else None))
         game.log(f"{ctrl.name}: encore de {c.name}")
@@ -5333,15 +5334,17 @@ def _share_the_spoils_play(card, data, text, m):
         ap = game.ap()
         for c, o in _exiled_with(perm):
             for pl in game.players:
-                if pl is not ap and c in pl.exile_play:
+                if (pl is not ap or o.lost) and c in pl.exile_play:
                     pl.exile_play.remove(c)
                     o.exile.append(c)
-            if c in o.exile and not ap.lost:
-                def cond(g, p, cc, _pm=perm):
-                    return _alive_in(g, _pm) and g.ap() is p and getattr(p, "_spoils_turn", None) != g.turn
+            if c in o.exile and not ap.lost and not o.lost:
+                # oráculo literal: durante SU turno, cada jugador puede jugar una tierra o lanzar un
+                # hechizo de entre esas cartas (sin límite por turno; la tierra usa su jugada de
+                # tierra); las de un jugador que dejó la partida se van con él
+                def cond(g, p, cc, _pm=perm, _o=o):
+                    return _alive_in(g, _pm) and g.ap() is p and not _o.lost
 
                 def onp(g, p, cc, _pm=perm):
-                    p._spoils_turn = g.turn
                     for x in _exile_top(g, p, 1):
                         p.exile.append(x)
                         _ex_with(_pm, x, p)
@@ -5966,10 +5969,38 @@ def _warring_triad_static(card, data, text, m):
 
 @line("{t}, mill a card: target player adds one mana of any color.")
 def _warring_triad_mana(card, data, text, m):
-    card.produces = lambda perm, pl: ({} if perm is not None and not perm.controller.library else
-                                      {"W": 1, "U": 1, "B": 1, "R": 1, "G": 1})
-    card._cond_mana = True
-    card.on_mana_tap = lambda g, perm: _cards().mill(g, perm.controller, 1)
+    # tiene objetivo: NO es habilidad de maná (605.1a), usa la pila. El maná va al pool del
+    # jugador objetivo (el pool flotante del motor: maná de cualquier color)
+    card.produces = None                 # no es una fuente de maná del controlador
+    def cost_fn(game, ctrl, perm):
+        if not ctrl.library:
+            return None                  # "mill a card" como coste: hace falta una carta
+        return lambda: _cards().mill(game, ctrl, 1)
+
+    def eff(game, ctrl, perm, targets=None):
+        tg = [t for t in (targets or ()) if isinstance(t, Player) and not t.lost]
+
+        def add(pl):
+            game.add_mana_any(pl, 1, src=perm.name)     # elige el color quien lo agrega
+            game.log(f"{perm.name}: {pl.name} agrega un maná de cualquier color")
+        if tg:
+            add(tg[0])
+            return
+        _cdb()._pick_player(game, ctrl, add, include_self=True, bot=lambda cs, _c=ctrl: _c,
+                            prompt=f"{perm.name}: ¿qué jugador agrega el maná?")
+
+    def ai_if(game, perm):
+        me = perm.controller
+        if not me.library:
+            return False
+        av = me.available_mana()
+        return any(not c.is_land() and c.cost is not None
+                   and (game.effective_cost(me, c) or c.cost).cmc == av + 1 for c in me.hand)
+    _add_ability(card, {"cost": Cost(0, ()), "tap": True, "sacrifice_self": False, "exile_self": False,
+                        "rm_counter": None, "sacrifice_other": None, "pay_life": 0, "discard": 0,
+                        "extra_cost": [("fn", cost_fn, 1)],
+                        "label": "Target player adds one mana of any color.", "effect": eff,
+                        "target_spec": None, "target_count": 1, "is_copy_ability": False, "ai_if": ai_if})
 
 
 @line("during your turn, if an opponent lost life this turn, you may play lands and cast spells from among cards "

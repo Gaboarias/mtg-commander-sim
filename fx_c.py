@@ -163,6 +163,8 @@ def _choose(game, ctrl, prompt, options, apply_one, allow_none=False, on_none=No
         if on_none is not None:
             on_none()
         return
+    if kind in ("etb_target", "player_target"):
+        apply_one = cdb._announced(game, ctrl, apply_one, opp_only=True)   # disparos: anuncian su objetivo
     if _human(game, ctrl):
         cdb._route_choice(game, ctrl, lambda: cdb._human_target_choice(
             game, ctrl, kind, prompt, options, apply_one, allow_none=allow_none, on_none=on_none),
@@ -486,15 +488,17 @@ def _copy_ability(game, ctrl, info, retarget=True):
         return None
     holder = {}
 
-    def _res(g, _e=eff, _c=ctrl, _p=perm):
+    def _res(g, _e=eff, _c=ctrl, _p=perm, _x=getattr(obj, "x_value", 0)):
         prev = getattr(g, "_trigger_source", None)
         g._trigger_source = _p
         try:
-            _e(g, _c, _p, list(holder["o"].targets or []))
+            # la copia conserva el X de la original (707.10)
+            g._run_with_x(_x, lambda: _e(g, _c, _p, list(holder["o"].targets or [])))
         finally:
             g._trigger_source = prev
     cp = StackObject(ctrl, _res, source=getattr(perm, "card", None), targets=list(obj.targets or []),
                      label=f"copy:{getattr(obj, 'label', '')}", kind="ability", perm=perm, is_copy_ability=True)
+    cp.x_value = getattr(obj, "x_value", 0)
     holder["o"] = cp
     game.stack.append(cp)
     game.log(f"{ctrl.name} copia la habilidad de {getattr(perm, 'name', '?')}")
@@ -595,6 +599,7 @@ def _pick_opp(game, ctrl, fn, bot=None):
     opps = [o for o in game.opponents(ctrl) if not o.lost and not o.has_hexproof()]
     if not opps:
         return
+    fn = cdb._announced(game, ctrl, fn)
     if len(opps) == 1:
         fn(opps[0])
         return
@@ -901,15 +906,15 @@ def _curse_restless_dead(card, data, text, m):
 @line("whenever an aura you control becomes attached to a creature you control, create a 1/1 white human soldier "
       "creature token.")
 def _siona(card, data, text, m):
-    def cb(g, perm, entered=None, **_kw):
+    # evento genérico "attached": al entrar anexada o al anexarse después (moverla, reanexar)
+    def cb(g, perm, subject=None, host=None, **_kw):
         me = perm.controller
-        if entered is None or entered.controller is not me or not _sub(entered.card, "aura"):
+        if subject is None or subject.controller is not me or not _sub(subject.card, "aura"):
             return
-        host = getattr(entered, "enchanting", None)
         if host is None or not isinstance(host, Permanent) or host.controller is not me or not host.is_creature():
             return
         _mk(g, me, "a 1/1 white human soldier creature token")
-    _add_trig(card, "perm_enters", cb)
+    _add_trig(card, "attached", cb)
 
 
 @line("whenever an artifact or creature an opponent controls enters untapped, they may tap that permanent. if they "

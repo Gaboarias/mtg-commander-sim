@@ -279,7 +279,6 @@ def _exile_until_nonland(game, p):
     while p.library:
         c = p.library.pop()
         p.exile.append(c)
-        game.emit("cards_exiled", player=p, count=1) if game.listens("cards_exiled") else None
         if not c.is_land():
             game.log(f"{p.name} exilia {c.name} de arriba de su biblioteca")
             return c
@@ -2475,21 +2474,20 @@ def _me_combat(card, data, text, m):
 
 def _keep_counters(card):
     """'Counters remain on ~ as it moves to any zone other than a player's hand or library.'"""
+    # los contadores viajan con la carta (`_kept_ctrs`) por cualquier zona; el motor los borra
+    # cuando la carta entra a una mano o a una biblioteca (también en el camino cementerio ->
+    # mano -> campo), así que al volver al campo solo quedan si nunca pasó por ahí
     def lv(game, ctrl, perm):
-        kind = next((d["kind"] for d in reversed(game.departures) if d["uid"] == perm.uid), None)
         real = getattr(perm.card, "_real", None) or perm.card
-        if kind in ("bounced", "library") or perm.is_token:
-            real._kept_ctrs = None
+        kind = next((d["kind"] for d in reversed(game.departures) if d["uid"] == perm.uid), None)
+        if perm.is_token or kind in ("bounced", "library"):
+            real.__dict__.pop("_kept_ctrs", None)
         else:
-            real._kept_ctrs = {k: v for k, v in perm.counters.items() if v > 0}
+            real.__dict__["_kept_ctrs"] = {k: v for k, v in perm.counters.items() if v > 0}
 
     def back(game, perm):
-        c = perm.card
-        kept = getattr(c, "_kept_ctrs", None)
-        c._kept_ctrs = None
-        if not kept or getattr(c, "_cast_from_hand", False):
-            return None
-        return dict(kept)
+        kept = perm.card.__dict__.pop("_kept_ctrs", None)
+        return dict(kept) if kept else None
     _leave(card, lv)
     card.enter_counters_self = back
 
@@ -3070,11 +3068,21 @@ _RAYAMI_KW = ("flying", "first_strike", "double_strike", "deathtouch", "haste", 
       "strike, double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, protection, reach, "
       "trample, and vigilance.")
 def _rayami_kws(card, data, text, m):
+    def _blooded(g):
+        return [x for p in g.players for x in list(p.exile) + list(p.impulse) + list(p.exile_play)
+                if x.is_creature() and _xctr(x).get("blood", 0) > 0]
+
     def mk(k):
-        return lambda pm: pm.game is not None and any(
-            x.is_creature() and _xctr(x).get("blood", 0) > 0 and k in (x.keywords or ())
-            for p in pm.game.players for x in p.exile)
+        return lambda pm: pm.game is not None and any(k in (x.keywords or ()) for x in _blooded(pm.game))
     card.cond_keywords = tuple(getattr(card, "cond_keywords", None) or ()) + tuple((k, mk(k)) for k in _RAYAMI_KW)
+
+    # "the same is true for … protection": cada cualidad de protección de esas cartas (dinámico)
+    def prot(g, pm, _prev=getattr(card, "dyn_prot", None)):
+        q = set(_prev(g, pm) or ()) if _prev is not None else set()
+        for x in _blooded(g):
+            q |= set(getattr(x, "prot_from", ()) or ())
+        return q
+    card.dyn_prot = prot
 
 
 @line("whenever one or more time counters are removed from this enchantment, scry 1 and you gain 1 life. then if this "
@@ -4067,15 +4075,13 @@ def _war_doctor(card, data, text, m):
         if subject is not perm:
             add(game, perm, ("ph", game.turn, getattr(game, "_res_seq", 0)))
 
-    def tr_bf(game, perm, subject=None, **kw):
-        if subject is not perm:
-            add(game, perm, ("ex", game.turn, getattr(game, "_res_seq", 0), subject.uid if subject else 0))
-
-    def tr_other(game, perm, **kw):
-        add(game, perm, ("ex", game.turn, getattr(game, "_res_seq", 0), id(kw.get("cards") or kw.get("card"))))
+    def tr_other(game, perm, cards=None, **kw):
+        # 'any_exiled' = una tanda de cartas exiliadas desde cualquier zona (el motor la emite
+        # para todo camino de exilio; las fichas no son cartas)
+        if any(c is not perm.card and c is not getattr(perm.card, "_real", None) for c in (cards or ())):
+            if _on(perm):
+                game.add_counters(perm, "time", 1)
     _trig(card, "phased_out", tr_phase)
-    _trig(card, "perm_exiled", tr_bf)
-    _trig(card, "hand_exiled", tr_other)
     _trig(card, "any_exiled", tr_other)
 
 

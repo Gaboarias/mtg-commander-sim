@@ -2351,46 +2351,49 @@ def _scholarship_sponsor(card, data, text, m):
 @line("nonland permanents you control and permanent spells you control are enchantments in addition to their other "
       "types.")
 def _secret_arcade(card, data, text, m):
+    # estática sin demora: lo que entra / se lanza ya es encantamiento (antes de sus disparos de
+    # entrada); al dejar el campo / la pila el motor quita el tipo (`_bf_add_types`)
     def add(c):
         if "enchantment" not in c.types and not c.is_land():
             c.types = set(c.types) | {"enchantment"}
-            c._arcade_added = True
+            c.__dict__["_bf_add_types"] = set(c.__dict__.get("_bf_add_types") or ()) | {"enchantment"}
 
     def rem(c):
-        if c.__dict__.pop("_arcade_added", None):
-            c.types = set(c.types) - {"enchantment"}
+        _a = c.__dict__.pop("_bf_add_types", None)
+        if _a:
+            c.types = set(c.types) - set(_a)
 
     def etb(game, ctrl, perm):
         for pm in ctrl.battlefield:
             if not pm.card.is_land():
                 add(pm.card)
+        for o in game.stack:
+            sc = getattr(o, "source", None)
+            if o.controller is ctrl and str(getattr(o, "label", "")).startswith("spell:") and sc is not None \
+                    and sc.types & {"creature", "artifact", "enchantment", "planeswalker", "battle"}:
+                add(sc)
     _etb(card, etb)
 
-    def cb_etb(game, perm, subject=None, **kw):
-        if subject is not None and subject.controller is perm.controller and not subject.card.is_land():
-            add(subject.card)
-    _trig(card, "etb", cb_etb)
+    def enter(game, src, perm):
+        if not perm.card.is_land():
+            add(perm.card)
+    card.enter_static_other = enter
 
-    def cb_leave(game, perm, subject=None, **kw):
-        if subject is perm:
-            for pl in game.players:
-                for pm in pl.battlefield:
-                    rem(pm.card)
-        elif subject is not None:
-            rem(getattr(subject.card, "_real", None) or subject.card)
-            rem(subject.card)
-    _trig(card, "perm_leaves", cb_leave)
-    card.leaves_self_too = True
+    def leave(game, ctrl, perm):
+        for pm in ctrl.battlefield:
+            rem(getattr(pm.card, "_real", None) or pm.card)
+            rem(pm.card)
+        for o in game.stack:
+            sc = getattr(o, "source", None)
+            if o.controller is ctrl and sc is not None and hasattr(sc, "types"):
+                rem(sc)
+    prev = card.on_leave
+    card.on_leave = leave if prev is None else (lambda g, c, pm, _a=prev, _b=leave: (_a(g, c, pm), _b(g, c, pm)))
 
     def pre_cast(game, pm, c):
         if c.types & {"creature", "artifact", "enchantment", "planeswalker", "battle"}:
             add(c)
     card.own_spell_static = pre_cast
-
-    def to_gy(game, perm, card=None, **kw):
-        if card is not None and getattr(card, "_arcade_added", False):
-            rem(card)                    # contrarrestado / nunca llegó al campo
-    _trig(card, "to_graveyard", to_gy)
 
 
 @line("allure of slaanesh — each opponent must attack with at least one creature each combat if able.")
@@ -2982,18 +2985,21 @@ def _sphinx_revelation(card, data, text, m):
 def _extra_beginning_phase(game, p):
     """Fase inicial adicional: enderezar, mantenimiento y robar."""
     game.log(f"{p.name}: fase inicial adicional")
+    game._in_untap_step = p                  # "becomes untapped during your untap step"
     for pm in p.battlefield:
         if pm.aura_flag("aura_no_untap") or getattr(pm.card, "no_untap_self", False) or \
                 (getattr(pm, "_untap_locks", None) and game.untap_locked(pm)):
             continue
         if pm.tapped and pm.counters.get("stun", 0) > 0:
-            pm.counters["stun"] -= 1
+            if not game.stun_locked(pm):
+                pm.counters["stun"] -= 1
         elif getattr(pm, "frozen", False):
             pm.frozen = False
         elif getattr(pm, "exerted", False):
             pm.exerted = False
         else:
             pm.tapped = False
+    game._in_untap_step = None
     game.emit("upkeep", player=p)
     game.emit("each_upkeep", active=p)
     game.resolve_stack()
@@ -3191,8 +3197,11 @@ def _rebind_spell(game, obj, new_ctrl):
     c = obj.source
     owner = _owner(game, c) or obj.controller
     obj.controller = new_ctrl
-    new_t = game._auto_targets(new_ctrl, c) or []
+    new_t = game._auto_targets(new_ctrl, c) or list(obj.targets or [])   # "may choose new targets"
     obj.targets = new_t
+    if getattr(obj, "_follows_ctrl", False):
+        return                           # el hechizo lanzado resuelve con su controlador y objetivos
+                                         # actuales y conserva sus reglas (rebound, buyback, X, kicker…)
 
     def res(g, _c=c, _o=owner, _n=new_ctrl, _t=new_t, _obj=obj):
         if {"instant", "sorcery"} & _c.types:
@@ -3804,6 +3813,8 @@ def _motherlode(card, data, text, m):
       "this step.")
 def _ninth_doctor(card, data, text, m):
     def cb(game, perm, **kw):
+        if not kw.get("untap_step"):
+            return                       # solo "during your untap step"
         p = perm.controller
         game.log(f"{perm.name}: paso de mantenimiento adicional")
         game.emit("upkeep", player=p)

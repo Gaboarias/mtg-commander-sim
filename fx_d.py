@@ -106,6 +106,7 @@ def _choose(game, ctrl, pool, prompt, fn, key=_pval, allow_none=False):
     pool = [x for x in pool if x is not None]
     if not pool:
         return
+    fn = _cd()._announced(game, ctrl, fn, opp_only=True)   # disparos: anuncian su objetivo
     if _hu(game, ctrl):
         C = _cd()
         C._route_choice(game, ctrl, lambda: C._human_target_choice(
@@ -2617,25 +2618,15 @@ def _strong_back_equip(card, data, text, m):
 
 @line("aura spells you cast that target enchanted creature cost {3} less to cast.")
 def _strong_back_aura(card, data, text, m):
-    # el motor anexa las auras al resolver: el descuento fija ese objetivo (el huésped de Strong Back)
-    def ok(c, pl, g):
-        if "aura" not in _subs(c) or c is card:
-            return False
-        return any(getattr(x.card, "spell_discount", None) is not None and getattr(x, "enchanting", None)
-                   is not None and x.card is not c and _sb_host(x) for x in pl.battlefield)
-
-    def amt(g, pl, c, pm):
-        h = _sb_host(pm)
-        if h is None:
+    # descuento por OBJETIVO (cost_mod_target): solo si el Aura lanzada apunta a la criatura
+    # encantada; el Aura se anexa a lo que apuntó (el motor fija el huésped al lanzarla)
+    def fn(g, src, who, spell, tg):
+        h = getattr(src, "enchanting", None)
+        if who is not src.controller or h is None or not _on_bf(h) or "aura" not in _subs(spell) \
+                or spell.is_creature():
             return 0
-        c._aura_host_pref = h
-        return 3
-    _disc(card, amt, ok, wp=True)
-
-
-def _sb_host(pm):
-    h = getattr(pm, "enchanting", None)
-    return h if isinstance(h, Permanent) and _on_bf(h) and h.controller is pm.controller else None
+        return -3 if h in tg else 0
+    _tmod(card, fn)
 
 
 @line("during your turn, spells your opponents cast cost {1} more to cast and abilities your opponents activate "

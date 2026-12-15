@@ -1886,6 +1886,8 @@ def _parse_activated(oracle: str, name: str = ""):
             ln = ln.replace(mo.group(0), "")
         if flags is None:
             continue
+        if ":" in ln and _gy_target_only_text(ln.split(":", 1)[1]):
+            flags["gy_target_only"] = True       # objetivos: solo cartas en cementerios (Ground Seal)
         for ab in _parse_activated_core(ln, name):
             if flags:
                 ab = dict(ab, **flags)
@@ -5562,7 +5564,8 @@ def _wire_aura(card, oracle):
                         _then()
                 if ctrl is getattr(game, "interactive_human", None) and len(free) > 1:
                     perm._awaiting_host = True
-                _choose_tgt(game, ctrl, free, f"{perm.name}: elegí a qué tierra anexarla", _lh)
+                _choose_tgt(game, ctrl, free, f"{perm.name}: elegí a qué tierra anexarla", _lh,
+                            announce=False)    # anexar un Aura al entrar no apunta
                 return
             if _then is not None:
                 _then()
@@ -5588,6 +5591,12 @@ def _wire_aura(card, oracle):
         _fh = perm.__dict__.pop("_force_host", None)     # "put onto the battlefield attached to <X>"
         if _fh is not None and _fh in _fh.controller.battlefield:
             pool = [_fh]
+        _cp = perm.card.__dict__.get("_aura_host_pref")
+        if _fh is None and _cp is not None and _cp is not perm and _cp in _cp.controller.battlefield and (
+                ("artifact" in _cp.card.types) if _ea else
+                ((not _kd or "creature" in _kd) and _cp.is_creature())
+                or any(k != "creature" and k in _cp.card.types for k in (_kd or ()))):
+            pool = [_cp]                          # el objetivo del Aura lanzada (sea de quien sea)
         if not pool:
             if _then is not None:
                 _then()
@@ -5626,7 +5635,8 @@ def _wire_aura(card, oracle):
         if ctrl is getattr(game, "interactive_human", None) and len(pool) > 1:
             perm._awaiting_host = True
         _what = "criatura" if not (_kd and set(_kd) - {"creature"}) else "permanente"
-        _choose_tgt(game, ctrl, pool, f"{perm.name}: elegí a qué {_what} anexarla", _host)
+        _choose_tgt(game, ctrl, pool, f"{perm.name}: elegí a qué {_what} anexarla", _host,
+                    announce=False)            # anexar un Aura al entrar no apunta
 
     # el ETB propio del Aura (scry, robar, incubate…) se ejecuta tras anexarse
     _aura_body, _ = _self_etb_body(oracle, card.name)
@@ -6316,7 +6326,45 @@ def _prompts_itself(fn, _depth=0, _seen=None):
     return False
 
 
+_GY_TGT_RE = re.compile(r"\btarget (?:[\w'/,-]+ ){0,6}?cards? (?:with [^.]{0,60}? )?(?:in|from) (?:your |a |an "
+                        r"|an opponent's |target (?:player|opponent)'s |that player's |their |each opponent's |any )?"
+                        r"graveyards?")
+
+
+def _gy_target_only_text(text) -> bool:
+    """¿Todos los objetivos del texto son cartas en cementerios? ("exile target card from a
+    graveyard", "return target creature card from your graveyard…"). Lo no dirigido ("return
+    a creature card from your graveyard") no cuenta."""
+    t = re.sub(r"\s+", " ", _strip_reminder(text or "")).lower()
+    if "•" in t or re.search(r"\bchoose (?:one|two|three|one or more|one or both|any number)\b", t):
+        return False                         # modal: se puede elegir otro modo
+    n = len(re.findall(r"\btarget\b", t))
+    return n > 0 and len(_GY_TGT_RE.findall(t)) == n
+
+
+def _gy_guard(text, eff):
+    """Efecto cuyos objetivos son todos cartas en cementerios: sin objetivo legal (Ground Seal,
+    Dennick) no hace nada."""
+    if eff is None or not _gy_target_only_text(text):
+        return eff
+
+    def eff_gy_tgt(game, *a, _e=eff, **kw):
+        _ok = getattr(game, "gy_targetable", None)
+        if _ok is not None and not _ok():
+            game.log("las cartas en los cementerios no pueden ser objetivo: la habilidad no hace nada")
+            return None
+        return _e(game, *a, **kw)
+    eff_gy_tgt.__dict__.update(getattr(eff, "__dict__", {}))
+    return eff_gy_tgt
+
+
 def _effect_any(body: str):
+    """Efecto de un disparo / entrada / capítulo (ver _effect_any0), que respeta "cards in
+    graveyards can't be the targets…" cuando sus objetivos son cartas en cementerios."""
+    return _gy_guard(body, _effect_any0(body))
+
+
+def _effect_any0(body: str):
     """'you may <efecto>': el humano decide si lo hace (antes se aplicaba siempre)."""
     eff = _effect_any_core(body)
     if eff is None or not body:
@@ -6474,6 +6522,39 @@ def _parse_saga(oracle: str):
     return chapters, max(chapters)
 
 
+def _announced(game, ctrl, fn, opp_only=False):
+    """Envuelve la aplicación de un OBJETIVO elegido por un efecto: si lo eligió una habilidad
+    disparada, se anuncia (Game.announce_target) y, si quedó contrarrestada, no se aplica.
+    `opp_only`: elecciones genéricas (pueden no ser objetivos): solo se anuncian las que
+    recaen en un rival o en algo que controla un rival."""
+    _ann = getattr(game, "announce_target", None)
+    if _ann is None or getattr(fn, "_announcing", False):
+        return fn
+
+    def w(x, *a, **k):
+        if opp_only and not _is_opp_thing(game, ctrl, x):
+            return fn(x, *a, **k)
+        if not _ann(ctrl, x):
+            return None
+        return fn(x, *a, **k)
+    w._announcing = True
+    return w
+
+
+def _is_opp_thing(game, ctrl, x):
+    who = x if hasattr(x, "life") and not hasattr(x, "card") else getattr(x, "controller", None)
+    return who is not None and who is not ctrl and who in game.opponents(ctrl)
+
+
+def _announce_pick(game, ctrl, x):
+    """Objetivo ya elegido por un efecto de bot (`max(pool)`): se anuncia; None si la habilidad
+    quedó contrarrestada."""
+    _ann = getattr(game, "announce_target", None)
+    if x is None or _ann is None:
+        return x
+    return x if _ann(ctrl, x) else None
+
+
 def _human_target_choice(game, ctrl, kind, prompt, options, apply_one,
                          allow_none=False, on_none=None):
     """Elección de objetivo genérica para efectos (p. ej. ETB dirigidos).
@@ -6481,6 +6562,8 @@ def _human_target_choice(game, ctrl, kind, prompt, options, apply_one,
     (mismo modal que scry/revelar); los bots aplican al primero (auto)."""
     if not options:
         return
+    if kind in ("etb_target", "player_target"):
+        apply_one = _announced(game, ctrl, apply_one, opp_only=True)
     if ctrl is getattr(game, "interactive_human", None):
         objs = [o for _lbl, o in options]
 
@@ -6508,6 +6591,7 @@ def _pick_opponent(game, ctrl, apply_one):
     opps = game.opponents(ctrl)
     if not opps:
         return
+    apply_one = _announced(game, ctrl, apply_one)
     if len(opps) == 1:
         apply_one(opps[0])
         return
@@ -6683,6 +6767,7 @@ def _pick_player(game, ctrl, fn, include_self=True, bot=None, prompt="Elegí a q
         cands.append(ctrl)
     if not cands:
         return
+    fn = _announced(game, ctrl, fn)
     if ctrl is getattr(game, "interactive_human", None) and len(cands) > 1:
         opts = [(f"{o.name} ({o.life} de vida, {len(o.library)} en biblioteca, {len(o.graveyard)} en cementerio)"
                  if o is not ctrl else f"Vos ({o.life} de vida)", o) for o in cands]
@@ -6822,10 +6907,24 @@ def _tgt_label(game, pm):
     return f"{pm.name}{pt} · {who}"
 
 
-def _choose_tgt(game, ctrl, cands, prompt, fn, a=(), allow_none=False):
+def _choose_tgt(game, ctrl, cands, prompt, fn, a=(), allow_none=False, announce=True):
     """Objetivo de un efecto: usa el ya elegido (si vino en `a`), si no el HUMANO elige
     por modal y el bot toma el primero de `cands` (llegan ordenados por preferencia).
-    `allow_none`: "you may" / "up to one" -> el humano puede no elegir ninguno."""
+    `allow_none`: "you may" / "up to one" -> el humano puede no elegir ninguno.
+    `announce=False`: elección que NO apunta (un Aura que entra sin lanzarse, "attach")."""
+    if announce:
+        fn = _announced(game, ctrl, fn)
+    else:
+        _f0 = fn
+
+        def fn(x, _f=_f0):
+            prev = game.__dict__.get("_announce_off")
+            game._announce_off = True
+            try:
+                return _f(x)
+            finally:
+                game._announce_off = prev
+        fn._announcing = True
     tg = [x for x in (a or ()) if x in cands]
     if tg:
         fn(tg[0])
@@ -6845,6 +6944,7 @@ def _choose_tgt(game, ctrl, cands, prompt, fn, a=(), allow_none=False):
 
 def _choose_tgts(game, ctrl, cands, n, prompt, fn, a=(), allow_none=True):
     """Hasta `n` objetivos distintos (de a uno). Bot: los primeros `n` de `cands`."""
+    fn = _announced(game, ctrl, fn)
     tg = [x for x in (a or ()) if x in cands]
     if tg:
         for x in tg[:n]:
@@ -6867,10 +6967,14 @@ def _choose_tgts(game, ctrl, cands, n, prompt, fn, a=(), allow_none=True):
 
 
 def _pm_cols(pm):
-    """Colores de un permanente (por los símbolos de su coste)."""
+    """Colores de un permanente (por los símbolos de su coste, más los agregados mientras está
+    en el campo: "they're black Zombies in addition to their other colors")."""
     out = set()
     for pp in (getattr(pm.card.cost, "pips", None) or ()):
         out |= set(str(pp).upper()) & set("WUBRG")
+    _xc = pm.card.__dict__.get("_bf_add_colors")
+    if _xc and pm.card.__dict__.get("_zone") == "battlefield":
+        out |= set(_xc)
     return out
 
 
@@ -7037,6 +7141,8 @@ def _pw_pick(game, ctrl, kind, prompt, pool, apply_one, key, allow_none=False):
     pool = list(pool)
     if not pool:
         return
+    if kind in ("etb_target", "player_target"):
+        apply_one = _announced(game, ctrl, apply_one)
     if ctrl is getattr(game, "interactive_human", None):
         opts = [((f"{getattr(x, 'name', '?')}" + (f" {x.power}/{x.toughness}" if hasattr(x, "is_creature")
                   and x.is_creature() else "") + (f" ({x.controller.name})" if hasattr(x, "controller")
@@ -7678,7 +7784,7 @@ def _opp_creatures(game, ctrl, pred=None):
 def _opp_best_creature(game, ctrl, pred=None):
     pool = [pm for o in game.opponents(ctrl) for pm in o.battlefield
             if pm.is_creature() and game.can_target(ctrl, pm) and (pred is None or pred(pm))]
-    return max(pool, key=_pw_val) if pool else None
+    return _announce_pick(game, ctrl, max(pool, key=_pw_val)) if pool else None
 
 
 SECTOR_NAMES = ("α (alfa)", "β (beta)", "γ (gamma)")
@@ -8715,6 +8821,7 @@ def _pw_named_table():
         owner = tg.controller
         ctrl.battlefield.remove(tg)
         owner.exile.append(card)
+        game.note_perm_exiled(tg, by=ctrl)
         game.log(f"{ctrl.name} exilia {card.name}: vuelve al final del turno")
 
         def back(g, **k):
@@ -10149,8 +10256,7 @@ def _atomic_effect(text):
                 n = len(pl.graveyard)
                 pl.exile.extend(pl.graveyard)
                 del pl.graveyard[:]
-                if n:
-                    game.emit("cards_exiled", player=pl, count=n)
+                if n:                            # 'cards_exiled': lo emite el exilio (origen cementerio)
                     game.log(f"{ctrl.name} exilia el cementerio de {pl.name} ({n})")
         return eff_gy_hate
     m = re.fullmatch(r"all ([a-z]+) gain ([a-z ,]+?) until end of turn", t)
@@ -10546,10 +10652,13 @@ def _atomic_effect(text):
                     ids = {id(c) for c in tmp}
                     real = ctrl.library
                     ctrl.library = tmp
+                    tmp = ctrl.library               # la zona envuelve la lista: seguir a la real
                     try:
                         _l(game, ctrl, *a, **kw)
                     finally:
                         ctrl.library = real
+                        for c in zone:               # siguen en su zona (no en la biblioteca)
+                            c.__dict__["_zone"] = z
                     left = {id(c) for c in tmp}
                     gone = ids - left
                     if not gone:
@@ -10866,7 +10975,7 @@ def _atomic_effect(text):
 
     def _opp_best(game, ctrl, pred=lambda pm: True, key=lambda pm: (pm.power, _cmc_of(pm))):
         pool = [pm for o in game.opponents(ctrl) for pm in o.battlefield if pred(pm) and game.can_target(ctrl, pm)]
-        return max(pool, key=key) if pool else None
+        return _announce_pick(game, ctrl, max(pool, key=key)) if pool else None
 
     m = re.fullmatch(r"put (a|an|one|two|three|\w+) (\+1/\+1|-1/-1|[a-z]+) counters? on (?:that creature|that permanent)", t)
     if m and (n := _count_word(m.group(1))):
@@ -14356,9 +14465,8 @@ def _atomic_effect(text):
             if not pool:
                 return
             pm = pool[0] if tg else max(pool, key=lambda x: x.toughness - x.power)
-            pw, th = pm.power, pm.toughness
-            pm.temp_pt = [pm.temp_pt[0] + th - pw, pm.temp_pt[1] + pw - th]
-            game.log(f"{pm.name} intercambia fuerza y resistencia ({th}/{pw})")
+            game.switch_pt(pm)                   # capa 7e hasta el fin del turno
+            game.log(f"{pm.name} intercambia fuerza y resistencia ({pm.power}/{pm.toughness})")
             game.sba()
         return eff_switch
     if t == "target creature deals damage to itself equal to its power":
@@ -16330,6 +16438,7 @@ def _generic_amount_single_core(oracle: str):
                 owner.battlefield.remove(victim)
                 if not victim.is_token and game.commander_owner(victim.card) is None:
                     owner.exile.append(victim.card)
+                game.note_perm_exiled(victim, by=ctrl)
                 game.log(f"{ctrl.name} exilia {victim.name} "
                          f"(CMV {_cmv(victim)}) de {owner.name}")
                 game.sba()
@@ -16363,6 +16472,7 @@ def _generic_amount_single_core(oracle: str):
                     owner.battlefield.remove(pm)
                     if not pm.is_token and game.commander_owner(pm.card) is None:
                         owner.exile.append(pm.card)
+                    game.note_perm_exiled(pm, by=ctrl)
                     game.log(f"{ctrl.name} exilia {pm.name}")
                 else:
                     game.destroy(pm, "ETB")
@@ -16416,6 +16526,7 @@ def _generic_amount_single_core(oracle: str):
                     owner.battlefield.remove(pm)
                     if not pm.is_token and game.commander_owner(pm.card) is None:
                         owner.exile.append(pm.card)
+                    game.note_perm_exiled(pm, by=ctrl)
                     game.log(f"{ctrl.name} exilia {pm.name}")
                 else:
                     game.destroy(pm, "ETB")
@@ -16468,6 +16579,10 @@ def _generic_amount_single_core(oracle: str):
         _tapped = bool(m.group(2))
         # "create X Treasure tokens, where X is the number of …" (Dockside)
         xcnt = cnt if (m.group(1) == "x" and cnt is not None) else None
+        # "create a Blood token for each opponent you have" (Arterial Alchemy): una por cada
+        _mfe = re.match(r"\s*for each ([^,.]+)", t[m.end():])
+        if xcnt is None and _mfe and m.group(1) in ("a", "an", "one"):
+            xcnt = _each_count_fn(_mfe.group(1))
 
         def eff(game, ctrl, *_a, _n=min(n, 12), _k=kind, _xc=xcnt, _tp=_tapped):
             k = min(12, max(0, _xc(game, ctrl))) if _xc is not None else _n
@@ -17209,7 +17324,6 @@ def _generic_amount_single_core(oracle: str):
             if moved:
                 game.log(f"{ctrl.name} exilia del tope {', '.join(moved)} "
                          f"y puede jugarla(s) este turno")
-                game.emit("cards_exiled", player=ctrl, count=len(moved))  # Laelia, etc.
         return eff
 
     # reanimar al campo desde el cementerio (el TUYO, o CUALQUIERA con "from a
@@ -17601,7 +17715,6 @@ def _wire_b29(card, data, name, types):
                     ctrl.impulse.append(ctrl.library.pop())
             if n:
                 g.log(f"{ctrl.name} exilia {n} carta(s) del tope y puede lanzarlas este turno")
-                g.emit("cards_exiled", player=ctrl, count=n)
         _add_trig("combat_damage_to_player", _dp)
 
     # Selfless Squire / damage-prevented: "whenever damage that would be dealt to you is
@@ -22486,6 +22599,10 @@ def build_card_from_data(data: dict) -> Card:
             import cardfx
             c.__dict__.setdefault("_mc_printed", c.cost)   # coste impreso (costes alternativos otorgados)
             cardfx.apply(c, data)
+        # hechizo cuyos ÚNICOS objetivos son cartas en cementerios: no se puede lanzar si
+        # "cards in graveyards can't be the targets of spells or abilities" (Ground Seal)
+        if {"instant", "sorcery"} & set(c.types) and _gy_target_only_text(data.get("oracle_text", "") or ""):
+            c.gy_target_only = True
         return c
     except RecursionError:
         return _vanilla_from_data(data)
@@ -23618,6 +23735,7 @@ def _build_card_from_data_impl(data: dict) -> Card:
                 owner.battlefield.remove(victim)
                 if not victim.is_token and game.commander_owner(victim.card) is None:
                     owner.exile.append(victim.card)
+                game.note_perm_exiled(victim, by=ctrl)
                 perm._skyclave_exiled = (owner, mv)     # recordar para la salida
                 game.log(f"{ctrl.name} exilia {victim.name} (CMV {mv}) de {owner.name}")
                 game.sba()
