@@ -5967,10 +5967,38 @@ def _warring_triad_static(card, data, text, m):
 
 @line("{t}, mill a card: target player adds one mana of any color.")
 def _warring_triad_mana(card, data, text, m):
-    card.produces = lambda perm, pl: ({} if perm is not None and not perm.controller.library else
-                                      {"W": 1, "U": 1, "B": 1, "R": 1, "G": 1})
-    card._cond_mana = True
-    card.on_mana_tap = lambda g, perm: _cards().mill(g, perm.controller, 1)
+    # tiene objetivo: NO es habilidad de maná (605.1a), usa la pila. El maná va al pool del
+    # jugador objetivo (el pool flotante del motor: maná de cualquier color)
+    card.produces = None                 # no es una fuente de maná del controlador
+    def cost_fn(game, ctrl, perm):
+        if not ctrl.library:
+            return None                  # "mill a card" como coste: hace falta una carta
+        return lambda: _cards().mill(game, ctrl, 1)
+
+    def eff(game, ctrl, perm, targets=None):
+        tg = [t for t in (targets or ()) if isinstance(t, Player) and not t.lost]
+
+        def add(pl):
+            pl.mana_pool += 1
+            game.log(f"{perm.name}: {pl.name} agrega un maná de cualquier color")
+        if tg:
+            add(tg[0])
+            return
+        _cdb()._pick_player(game, ctrl, add, include_self=True, bot=lambda cs, _c=ctrl: _c,
+                            prompt=f"{perm.name}: ¿qué jugador agrega el maná?")
+
+    def ai_if(game, perm):
+        me = perm.controller
+        if not me.library:
+            return False
+        av = me.available_mana()
+        return any(not c.is_land() and c.cost is not None
+                   and (game.effective_cost(me, c) or c.cost).cmc == av + 1 for c in me.hand)
+    _add_ability(card, {"cost": Cost(0, ()), "tap": True, "sacrifice_self": False, "exile_self": False,
+                        "rm_counter": None, "sacrifice_other": None, "pay_life": 0, "discard": 0,
+                        "extra_cost": [("fn", cost_fn, 1)],
+                        "label": "Target player adds one mana of any color.", "effect": eff,
+                        "target_spec": None, "target_count": 1, "is_copy_ability": False, "ai_if": ai_if})
 
 
 @line("during your turn, if an opponent lost life this turn, you may play lands and cast spells from among cards "

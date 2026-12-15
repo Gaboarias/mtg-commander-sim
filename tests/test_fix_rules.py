@@ -550,3 +550,30 @@ def test_graywaters_fixer_encore_tokens_attack_assigned_opponent():
     decl = g._declare_attackers(me, [(t, ops[0]) for t in toks])
     assert len(decl) == 2
     assert {id(t): t.attacking for t in toks} == want
+
+
+# --------------------------------------------------------------------------- #
+# 14. The Warring Triad: el maná lo agrega el jugador OBJETIVO (no es habilidad de maná)
+# --------------------------------------------------------------------------- #
+
+def test_warring_triad_mana_goes_to_target_player():
+    g, me, ops = new_game()
+    wt = put(g, real("The Warring Triad"), me)
+    assert wt.card.produces is None                 # no es fuente de maná propia
+    assert me.available_mana() == 0
+    n0 = len(me.library)
+    assert g.activate_ability(wt, 0, targets=[ops[0]])
+    run(g)
+    assert ops[0].mana_pool == 1 and me.mana_pool == 0
+    assert len(me.library) == n0 - 1 and len(me.graveyard) == 1 and wt.tapped
+    wt.tapped = False
+    me.library = []
+    assert not g.activate_ability(wt, 0, targets=[me])   # sin carta que moler: no se puede pagar
+
+
+def test_warring_triad_bot_targets_itself():
+    g, me, ops = new_game()
+    wt = put(g, real("The Warring Triad"), me)
+    assert g.activate_ability(wt, 0)
+    run(g)
+    assert me.mana_pool == 1
