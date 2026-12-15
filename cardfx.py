@@ -96,13 +96,16 @@ def apply(card, data: dict):
     """Aplica a `card` los manejadores de cada línea de su oráculo."""
     import cardsdb
     _load()
-    if not (_EXACT or _REGEX):
-        return card
     text = data.get("oracle_text") or ""
     if not text and data.get("card_faces"):
         text = (data["card_faces"][0] or {}).get("oracle_text") or ""
+    lines = cardsdb._ability_lines(cardsdb._strip_reminder(text))
+    # ¿tiene habilidades impresas? ("creatures with no abilities": Ruxa, Muraganda Petroglyphs)
+    card.printed_abilities = bool(lines)
+    if not (_EXACT or _REGEX):
+        return card
     name = data.get("name") or getattr(card, "name", "") or ""
-    for ln in cardsdb._ability_lines(cardsdb._strip_reminder(text)):
+    for ln in lines:
         fn, m = lookup(ln, name)
         if fn is None:
             continue

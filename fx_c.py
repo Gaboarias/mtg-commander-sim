@@ -2073,8 +2073,15 @@ def _crafty_cutpurse(card, data, text, m):
     _add_etb(card, etb)
 
 
+def _tok_event(batch):
+    """Evento de creación de fichas: (turno, resolución). Un "Create two …" del parser
+    genérico crea cada ficha por separado (lotes distintos) pero es UNA creación."""
+    return batch[:2] if isinstance(batch, tuple) and len(batch) == 3 else batch
+
+
 def _batch_choice(src, batch, decide):
     """Elección cacheada por lote (una por creación de fichas)."""
+    batch = _tok_event(batch)
     ch = src.__dict__.setdefault("_tok_choice", {})
     if batch not in ch:
         if len(ch) > 32:
@@ -2102,21 +2109,37 @@ def _jinnie_fay(card, data, text, m):
         return "cat" if _ap(g) is src.controller and getattr(src.controller, "attacked_turn", None) != g.turn \
             else "dog"
 
+    _JF_OPTS = [("Dejar las fichas como son", None), ("Gatos 2/2 verdes con prisa", "cat"),
+                ("Perros 3/1 verdes con vigilancia", "dog")]
+
     def repl(g, src, tok_card, player, batch):
-        if player is not src.controller or _human(g, player):
+        if player is not src.controller:
             return None
-        k = _batch_choice(src, batch, lambda: bot_pick(g, src, tok_card))
-        if k is None:
+        if _human(g, player):
+            # el humano decide COMO PARTE del reemplazo, antes de que existan las fichas
+            # (Game.sync_choice); sin punto de reintento, se le pregunta tras crearlas
+            k = _batch_choice(src, batch, lambda: g.sync_choice(
+                player, f"jinnie:{src.name}",
+                f"{src.name}: vas a crear fichas ({tok_card.name}). ¿Crear en su lugar esa cantidad de Gatos "
+                f"2/2 con prisa o de Perros 3/1 con vigilancia?", _JF_OPTS, lambda: None))
+        else:
+            k = _batch_choice(src, batch, lambda: bot_pick(g, src, tok_card))
+        if k is None or k is NotImplemented:
             return None
         return _cp.deepcopy(_jinnie_tpl(k)), player
     card.token_replace = repl
+    card.sync_choice_src = True
 
-    # humano: se le pregunta tras crear el lote y las fichas pasan a ser Gatos/Perros
+    # humano sin punto de reintento (p. ej. en una ventana de combate): se le pregunta
+    # tras crear el lote y las fichas pasan a ser Gatos/Perros
     def plus(g, src, tok, batch):
         me = src.controller
         if not _human(g, me) or tok.controller is not me:
             return
+        if (src.__dict__.get("_tok_choice") or {}).get(_tok_event(batch), NotImplemented) is not NotImplemented:
+            return                       # ya decidió antes de crearlas
         pend = src.__dict__.setdefault("_jf_pending", {})
+        batch = _tok_event(batch)
         if batch in pend:
             pend[batch].append(tok)
             return
@@ -2145,29 +2168,47 @@ def _esix(card, data, text, m):
             return False
         fb = getattr(src, "_esix_first", None)
         if fb is None or fb[0] != g.turn:
-            src._esix_first = (g.turn, batch)
+            src._esix_first = (g.turn, _tok_event(batch))
             return True
-        return fb[1] == batch
+        return fb[1] == _tok_event(batch)
 
     def _pool(g, src):
         return sorted([x for pl in g.players for x in pl.battlefield if x.is_creature() and x is not src],
                       key=lambda x: (_cmc(x), _val(x)), reverse=True)
 
     def repl(g, src, tok_card, player, batch):
-        if player is not src.controller or not _first(g, src, batch) or _human(g, player):
+        if player is not src.controller or not _first(g, src, batch):
             return None
+        if _human(g, player):
+            # el humano decide COMO PARTE del reemplazo, antes de que existan las fichas
+            pool = _pool(g, src)
+            if not pool:
+                return None
+            tgt = _batch_choice(src, batch, lambda: g.sync_choice(
+                player, f"esix:{src.name}",
+                f"{src.name}: vas a crear fichas ({tok_card.name}). ¿Crear en su lugar esa cantidad de copias "
+                f"de otra criatura?", [("No, crear las fichas como son", None)] + [(_lbl(g, x), x) for x in pool],
+                lambda: None))
+            if tgt is None or tgt is NotImplemented:
+                return None
+            return _clean_copy(tgt.card), player
         tgt = _batch_choice(src, batch, lambda: next(iter(_pool(g, src)), None))
         if tgt is None or (tok_card.is_creature() and (tok_card.power or 0) >= tgt.power
                            and not tgt.card.triggers and not tgt.card.on_etb):
             return None
         return _clean_copy(tgt.card), player
     card.token_replace = repl
+    card.sync_choice_src = True
 
+    # humano sin punto de reintento: se le pregunta tras crear el lote
     def plus(g, src, tok, batch):
         me = src.controller
         if not _human(g, me) or tok.controller is not me or not _first(g, src, batch):
             return
+        if (src.__dict__.get("_tok_choice") or {}).get(_tok_event(batch), NotImplemented) is not NotImplemented:
+            return                       # ya decidió antes de crearlas
         pend = src.__dict__.setdefault("_esix_pending", {})
+        batch = _tok_event(batch)
         if batch in pend:
             pend[batch].append(tok)
             return

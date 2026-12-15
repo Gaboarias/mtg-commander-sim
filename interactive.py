@@ -13,7 +13,12 @@ from __future__ import annotations
 import copy
 import run
 import carddesc
-from engine import Game, Cost, ReactionPause
+from engine import Game, Cost, ReactionPause, HumanChoicePause
+
+
+class _Paused(Exception):
+    """Interna: el flujo de combate abrió una ventana/decisión del humano y guardó
+    cómo seguir; corta el tramo síncrono en curso."""
 
 
 def _sick(pm):
@@ -29,6 +34,46 @@ def _fast(c, g=None) -> bool:
         or (g is not None and g.flash_granted(c)) \
         or (g is not None and getattr(c, "offering_sub", None) is not None
             and g.interactive_human is not None and g.offering_option(g.interactive_human, c) is not None)
+
+
+def _sync_retry(meth):
+    """Acción del humano que empieza en un punto "quieto" (su fase principal, sin
+    decisiones pendientes). Si en medio un efecto de reemplazo necesita SU decisión
+    antes de que el evento ocurra (`Game.sync_choice`: Jinnie Fay, Esix), se
+    restaura el estado previo a la acción, se pregunta y la acción se repite con
+    la respuesta (misma semilla: el motor es determinista)."""
+    import functools
+
+    @functools.wraps(meth)
+    def wrapper(self, *a, **k):
+        if getattr(self, "_sync_depth", 0) or not self._quiet() or not self._sync_possible():
+            return meth(self, *a, **k)
+        snap = self._sync_snapshot()
+        answers = list(getattr(self, "_sync_answers", None) or [])
+        self._sync_depth = 1
+        self.g._sync_armed = True
+        self.g._sync_answers = list(answers)
+        try:
+            return meth(self, *a, **k)
+        except HumanChoicePause as hp:
+            self._sync_restore(snap)
+            q = hp.question
+
+            def _apply(idx, _ans=answers, _q=q):
+                self._sync_answers = _ans + [(_q["key"], idx if idx is not None else 0)]
+                try:
+                    wrapper(self, *a, **k)
+                finally:
+                    self._sync_answers = None
+            self.g.pending_choice = {
+                "kind": "replace", "prompt": q["prompt"], "allow_none": False, "_apply": _apply,
+                "options": [{"i": i, "name": lbl, "ok": True} for i, lbl in enumerate(q["options"])]}
+            return self.state()
+        finally:
+            self._sync_depth = 0
+            self.g._sync_armed = False
+            self.g._sync_answers = []
+    return wrapper
 
 
 def _never_respond(*_a, **_k):
@@ -377,10 +422,11 @@ class InteractiveGame:
                     self.g.resolve_stack()
                 self.g.sba()
                 step = "combat"
-            if step == "combat":
+            if step in ("combat", "combat_declare"):
                 if not p.lost and self.g.opponents(p):
-                    if self._ai_combat(p):
-                        return True          # pausa de defensa
+                    # puede pausar (_Paused): ventana de inicio de combate, elegir
+                    # atacantes ajenos, defensa, paso de daño o fin de combate
+                    self._ai_combat(p, stage="begin" if step == "combat" else "declare")
                 step = "main2"
             if step == "main2":
                 if not p.lost:
@@ -402,6 +448,8 @@ class InteractiveGame:
             self.mode = "react"
             self.phase = "react"
             return True
+        except _Paused:
+            return True                      # ventana/decisión abierta: la continuación reanuda
 
     def _ready_copy_ability(self, hu):
         """(perm, index) de una habilidad 'copiar habilidad' del humano lista para
@@ -450,6 +498,10 @@ class InteractiveGame:
         top = arg if hasattr(arg, "resolve") else (self.g.stack[-1] if self.g.stack else None)
         affects = self._affects_human(hu, top)
         kind = getattr(arg, "kind", None) or (top.kind if top else None)
+        # habilidades que responden a ESTE objeto (Emissary of Grudges, Guardian Archon:
+        # "respond_to(game, perm, obj)")
+        if top is not None and self._ability_responses(top):
+            return True
         # HABILIDAD / disparo del rival: responder si el humano puede copiarla, o
         # con un instantáneo si el disparo lo afecta (edicto, quema por disparo…).
         if kind in ("ability", "trigger"):
@@ -469,7 +521,52 @@ class InteractiveGame:
             return True
         if declared is not None and self._ninjutsu_opts(declared):
             return True
-        return any(_fast(c, self.g) and self._fast_payable(hu, c) for c in hu.hand)
+        if self._top_flash(hu) is not None:
+            return True                  # cima de la biblioteca "as though it had flash" (Elsha)
+        return any(_fast(c, self.g) and self._fast_payable(hu, c) and self._cast_ok(c) for c in hu.hand)
+
+    def _ability_responses(self, obj):
+        """Habilidades del humano con `respond_to(game, perm, obj)` verdadero para el
+        objeto de la pila `obj` y activables ahora."""
+        out = []
+        for pm, j, ab in self._usable_abilities():
+            rt = ab.get("respond_to")
+            if rt is None:
+                continue
+            try:
+                if rt(self.g, pm, obj):
+                    out.append((pm, j, ab))
+            except Exception:  # noqa: BLE001
+                continue
+        return out
+
+    def _top_flash(self, hu):
+        """Carta de la cima que el humano puede lanzar AHORA a velocidad de
+        instantáneo por un permiso "cast … from the top of your library … as though
+        it had flash" (Elsha of the Infinite), o None."""
+        g = self.g
+        if not hu.library:
+            return None
+        top = hu.library[-1]
+        if top.is_land() or top.cost is None:
+            return None
+        ok = False
+        for pm in hu.battlefield:
+            if not getattr(pm.card, "cast_top_flash", False) or pm.abilities_off():
+                continue
+            k = getattr(pm.card, "cast_top", None)
+            if callable(k):
+                ok = bool(k(top))
+            else:
+                ok = k == "any" or (k == "noncreature" and not top.is_creature()) \
+                    or (k == "creature" and top.is_creature()) or (isinstance(k, str) and k in top.types)
+            if ok:
+                break
+        if not ok or g.castable_from_top(hu) is not top:
+            return None
+        if not hu.can_pay(g.effective_cost(hu, top)) or not self._cast_ok(top):
+            return None
+        return top
 
     def _fast_payable(self, p, c):
         """¿Puede lanzarla ahora? (coste normal, o '<Tipo> offering' sacrificando)."""
@@ -498,79 +595,394 @@ class InteractiveGame:
         return "wipe" in (getattr(top.source, "tags", set()) or set())
 
     def react(self, action=None, i=None, uid=None, index=0, target_uids=None):
-        """El humano responde a un hechizo del rival (o pasa) y se reanuda el
-        turno del bot. action: 'cast' (instantáneo de la mano) | 'ability' |
-        'gy_ability' | None (pasar)."""
+        """El humano responde a un hechizo/habilidad del rival (o pasa) y se reanuda
+        el turno del bot. action: 'cast' (instantáneo de la mano) | 'cast_top' (de la
+        cima con permiso de destello: Elsha) | 'ability' | 'gy_ability' | 'suspended'
+        | None (pasar). En una ventana de PASO (inicio/fin de combate, declarar
+        atacantes) el humano puede hacer varias cosas; 'pasar' sigue el combate."""
         if self.mode != "react" or not self._react_ctx:
             return self.state()
         ctx = self._react_ctx
+        if ctx.get("window"):
+            if action is None:
+                self._react_ctx = None
+                self.mode = None
+                self.phase = "waiting"
+                return ctx["on_close"]()
+
+            def _stay():
+                self.g._run_priority_and_resolve()
+                self.g.sba()
+                if len(self.g.alive()) <= 1:
+                    self.mode = None
+                    self._react_ctx = None
+                    self._finish()
+            self._instant_action(action, i, uid, index, target_uids, None, _stay)
+            return self.state()
         self._react_ctx = None
         self.mode = None
         self.phase = "waiting"
+
+        def _then():
+            # vaciar la pila (respuesta + hechizo original) con prioridad de todos
+            self.g._run_priority_and_resolve()
+            self.g.sba()
+            if len(self.g.alive()) <= 1:
+                self._finish()
+                return
+            # reanudar el turno del bot desde donde quedó
+            if self._ai_steps(ctx["p"], ctx["step"]):
+                return                       # volvió a pausar (otra reacción o defensa)
+            self._advance_to_human()
+        self._instant_action(action, i, uid, index, target_uids, ctx.get("spell"), _then)
+        return self.state()
+
+    def _instant_action(self, action, i, uid, index, target_uids, ctx_obj, then):
+        """Hace una acción a velocidad de instantáneo del humano (ventanas de
+        reacción/paso) y luego `then()` (después de las preguntas de coste, si hay)."""
         hu = self.human()
+        g = self.g
         if action == "cast" and i is not None and 0 <= i < len(hu.hand):
             c = hu.hand[i]
             if getattr(c, "offering_sub", None) and not ("instant" in c.types or "flash" in c.keywords) \
-                    and self.g.offering_option(hu, c) is not None:
-                self.g.cast_offering(hu, c)                 # "<Tipo> offering" a velocidad de instantáneo
-            elif _fast(c, self.g) and hu.can_pay(self.g.effective_cost(hu, c)):
+                    and g.offering_option(hu, c) is not None:
+                g.cast_offering(hu, c)                 # "<Tipo> offering" a velocidad de instantáneo
+            elif _fast(c, g) and self._fast_payable(hu, c) and self._cast_ok(c):
                 spec = getattr(c, "target_spec", None)
                 if spec == "stack_spell":
-                    tgt = [ctx["spell"]]                 # contrahechizo: apunta a la pila
+                    tgt = [ctx_obj] if ctx_obj is not None else self._auto_targets(c)   # contrahechizo
                 else:
                     tgt = self._chosen_targets(c, target_uids, spec=spec) if spec else None
-                self.g.cast(hu, c, targets=tgt)
+                g.cast(hu, c, targets=tgt)
+        elif action == "cast_top":
+            top = self._top_flash(hu)
+            if top is not None:
+                spec = getattr(top, "target_spec", None)
+                if spec == "stack_spell":
+                    tgt = [ctx_obj] if ctx_obj is not None else self._auto_targets(top)
+                else:
+                    tgt = self._chosen_targets(top, target_uids, spec=spec) if spec else None
+                g.cast_from_top(hu, targets=tgt)
         elif action == "ability" and uid is not None:
             pm = self._find_perm(uid)
-            if pm is not None:
-                ab = (getattr(pm.card, "activated_abilities", ()) or (None,))[index] \
-                    if index < len(getattr(pm.card, "activated_abilities", ()) or ()) else None
-                # copiar habilidad: apuntar a la habilidad concreta del rival en la pila
-                tgt = [ctx["spell"]] if (ab and ab.get("is_copy_ability")
-                                         and getattr(ctx.get("spell"), "kind", None)
-                                         in ("ability", "trigger")) else None
-                self.g.activate_ability(pm, index, targets=tgt)
+            abs_ = (getattr(pm.card, "activated_abilities", ()) or ()) if pm is not None else ()
+            if pm is not None and 0 <= index < len(abs_):
+                tgt = self._ability_targets(pm, abs_[index], target_uids, ctx_obj)
+                self._activate_with_questions(pm, index, tgt, then)
+                return
         elif action == "gy_ability" and i is not None and 0 <= i < len(hu.graveyard):
-            self.g.activate_gy_ability(hu, hu.graveyard[i], index)
-        # vaciar la pila (respuesta + hechizo original) con prioridad de todos
-        self.g._run_priority_and_resolve()
-        self.g.sba()
+            g.activate_gy_ability(hu, hu.graveyard[i], index)
+        elif action == "suspended":
+            self._activate_suspended(i, uid, then)
+            return
+        then()
+
+    # -- combate (turno de un bot o del humano) con pausas para el humano --- #
+    # Cada pausa (ventana de prioridad, decisión, defensa) guarda cómo seguir y
+    # lanza _Paused. `_resume_flow(fn, cont)` corre un tramo; si termina sin
+    # pausar, llama a la continuación `cont` (que devuelve el estado).
+    def _resume_flow(self, fn, cont):
+        try:
+            fn()
+        except _Paused:
+            return self.state()
         if len(self.g.alive()) <= 1:
             self._finish()
             return self.state()
-        # reanudar el turno del bot desde donde quedó
-        if self._ai_steps(ctx["p"], ctx["step"]):
-            return self.state()          # volvió a pausar (otra reacción o defensa)
+        return cont()
+
+    def _resume_ai(self, p, step):
+        """Reanuda el turno del bot `p` desde `step` y avanza hasta el humano."""
+        self._declared = []
+        if self._ai_steps(p, step):
+            return self.state()
         self._advance_to_human()
         return self.state()
 
-    def _ai_combat(self, p):
-        self.g._begin_combat(p)
-        if not self.g.opponents(p):
-            return False
-        attackers = p.policy.declare_attackers(self.g, p) if p.policy else []
-        declared = self.g._declare_attackers(p, attackers)
-        if not declared:
-            return False
+    def _ai_combat(self, p, stage="begin"):
+        """Combate del bot `p`. Lanza _Paused si el humano tiene que actuar."""
+        g = self.g
+        cont = lambda: self._resume_ai(p, "main2")      # noqa: E731
+        if stage == "begin":
+            g._begin_combat(p)
+            if not g.opponents(p):
+                return
+            # paso de inicio de combate: el humano puede lanzar lo que solo se lanza
+            # "before attackers are declared" (Master Warcraft) o activar lo de ese paso
+            if self._open_window("begin_combat", p, lambda: self._resume_flow(
+                    lambda: self._ai_combat(p, "declare"), cont)):
+                raise _Paused()
+        attackers = p.policy.declare_attackers(g, p) if p.policy else []
         me = self.human()
-        incoming = [a for a in declared if self.g._def_player(a) is me]
-        if incoming and not me.lost and self.g.combat_chooser("block", me) is None:
+        if not me.lost and g.combat_chooser_who("attack", p) is me:
+            # "you choose which creatures attack" (Master Warcraft del humano)
+            self._prompt_attackers(p, attackers, lambda plan: self._resume_flow(
+                lambda: self._ai_declare(p, plan, chosen=True), cont))
+            raise _Paused()
+        self._ai_declare(p, attackers)
+
+    def _ai_declare(self, p, attackers, chosen=False):
+        g = self.g
+        if chosen:
+            g._combat_choice_skip = "attack"      # el plan ya lo armó quien elige
+        try:
+            declared = g._declare_attackers(p, attackers)
+        finally:
+            g._combat_choice_skip = None
+        g.sba()
+        if not declared or len(g.alive()) <= 1:
+            return
+        self._combat_after_declare(p, declared, lambda: self._resume_ai(p, "main2"))
+
+    @staticmethod
+    def _forced_attacker(a):
+        return bool(a.goaded or a.must_attack or a.aura_flag("aura_must_attack")
+                    or getattr(a.card, "attacks_each_combat", False))
+
+    def _prompt_attackers(self, p, plan, finish):
+        """El humano elige qué criaturas de `p` atacan (de a una; «Listo» termina).
+        Las obligadas a atacar entran solas; a quién ataca cada una lo decide su
+        controlador (el plan de su política)."""
+        g = self.g
+        cands = [pm for pm in p.creatures() if pm.can_attack()]
+        chosen = [a for a in cands if self._forced_attacker(a)]
+        pmap = {id(a): d for a, d in plan}
+        foes = [o for o in g.opponents(p) if not o.lost]
+
+        def _default(a):
+            d = pmap.get(id(a))
+            if d is not None:
+                return d
+            if plan:
+                return plan[0][1]
+            return min(foes, key=lambda o: o.life) if foes else None
+
+        def _done():
+            final = [(a, _default(a)) for a in chosen if a in p.battlefield]
+            final = [(a, d) for a, d in final if d is not None]
+            g.log(f"{self.human().name} elige qué criaturas de {p.name} atacan: "
+                  + (", ".join(a.name for a, _d in final) or "ninguna"))
+            finish(final)
+
+        def ask():
+            pool = [a for a in cands if a not in chosen and a in p.battlefield]
+            if not pool:
+                _done()
+                return
+
+            def _apply(idx, _pool=pool):
+                if idx is not None and 0 <= idx < len(_pool):
+                    chosen.append(_pool[idx])
+                    ask()
+                else:
+                    _done()
+            already = ", ".join(a.name for a in chosen) or "ninguna"
+            g.pending_choice = {
+                "kind": "attackers_pick",
+                "prompt": f"Elegís qué criaturas de {p.name} atacan (de a una; «Listo» para terminar). "
+                          f"Ya atacan: {already}.",
+                "options": [{"i": k, "name": f"{a.name} {a.power}/{a.toughness}", "ok": True}
+                            for k, a in enumerate(pool)],
+                "allow_none": True, "_apply": _apply}
+        ask()
+
+    def _combat_after_declare(self, p, declared, cont):
+        """Bloqueos y daño tras declarar atacantes. Los bloqueos de cada defensor los
+        decide él mismo o quien elige por él ("you choose which creatures block":
+        Master Warcraft / Odric); si el que decide es el humano, se abre la defensa."""
+        g = self.g
+        me = self.human()
+        human_defs = []
+        for d in g.opponents(p):
+            if not any(g._def_player(a) is d for a in declared):
+                continue
+            who = g.combat_chooser_who("block", d) or d
+            if who is me and not me.lost:
+                human_defs.append(d)
+        if human_defs:
             self._attacker = p
             self._declared = declared
+            self._block_defs = human_defs
+            self._defense_cont = cont
             self.mode = "defense"
             self.phase = "defense"
-            return True
+            raise _Paused()
+        # me atacan pero los bloqueos los elige otro: igual tengo prioridad en el paso
+        # de declarar atacantes (Stalking Leonin, instantáneos)
+        if any(g._def_player(a) is me for a in declared) and self._open_window(
+                "declare_attackers", p, lambda: self._resume_flow(
+                    lambda: self._auto_blocks_then_damage(p, declared, cont), cont)):
+            raise _Paused()
+        self._auto_blocks_then_damage(p, declared, cont)
+
+    def _auto_blocks_then_damage(self, p, declared, cont):
         for d in self.g.opponents(p):
             self.g._ai_block(d, declared)
-        self.g._finish_combat(declared)
         self.g.sba()
-        return False
+        if len(self.g.alive()) <= 1:
+            self._finish()
+            raise _Paused()
+        self._combat_tail(p, declared, cont)
+
+    def _combat_tail(self, p, declared, cont):
+        """Paso de declarar bloqueadores (ventana del humano si ataca o defiende),
+        daño de combate y paso de fin de combate."""
+        g = self.g
+        me = self.human()
+        g._blocks_done = True             # ya se declararon los bloqueadores (Mirror Match)
+        involved = p is me or any(g._def_player(a) is me for a in declared if a.attacking is not None)
+        if involved and not me.lost and self._has_instant_response(me, declared):
+            self._attacker = p
+            self._combat_declared = declared
+            self._combat_resume = cont
+            self.mode = "combat"
+            self.phase = "combat"
+            raise _Paused()
+        self._combat_damage_step(declared, cont)
+
+    @staticmethod
+    def _deals_in(pm, step):
+        if step == "first":
+            return pm.has("first_strike") or pm.has("double_strike")
+        return not (pm.has("first_strike") and not pm.has("double_strike"))
+
+    def _unblocked_questions(self, declared, step):
+        """Preguntas "¿asigna como si no estuviera bloqueada?" del humano para los
+        atacantes suyos que hacen daño en el paso `step` ("first"/"regular")."""
+        me = self.human()
+        qs = []
+        for k, a in enumerate(declared):
+            if a.controller is not me or a.attacking is None or a not in a.controller.battlefield:
+                continue
+            if not a.blocked_by or not self._deals_in(a, step):
+                continue
+            if not (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked")):
+                continue
+            blk = [b for b in a.blocked_by if b in b.controller.battlefield]
+            tgt = getattr(a.attacking, "name", "?")
+            paso = " (paso de daño de primer golpe)" if step == "first" else (
+                " (paso de daño normal)" if a.has("double_strike") else "")
+            if blk:
+                why = "está bloqueada por " + ", ".join(f"{b.name} {b.power}/{b.toughness}" for b in blk)
+                no = "No, a los bloqueadores"
+            else:
+                why = "fue bloqueada pero sus bloqueadores ya no están"
+                no = "No, no asigna daño"
+            qs.append((f"u{k}", "may",
+                       f"{a.name} ({a.power}/{a.toughness}) {why}: ¿asigna su daño de combate como si no "
+                       f"estuviera bloqueada (a {tgt}){paso}?",
+                       [(f"Sí, todo a {tgt}", True), (no, False)]))
+        return qs
+
+    def _ask_unblocked(self, declared, step, then, cont):
+        """Pregunta (si hace falta) y sigue con `then()`; si pregunta, lanza _Paused."""
+        qs = self._unblocked_questions(declared, step)
+        if not qs:
+            then()
+            return
+        g = self.g
+
+        def _fin(ans, _d=declared):
+            seq = getattr(g, "_combat_seq", 0)
+            for k, a in enumerate(_d):
+                v = ans.get(f"u{k}")
+                if v is not None:
+                    a.__dict__.setdefault("_unblk_pick", {})[(seq, step)] = bool(v)
+            self._resume_flow(then, cont)
+        self._ask_chain(qs, _fin)
+        raise _Paused()
+
+    def _combat_damage_step(self, declared, cont):
+        """Pasos de daño de combate. Antes de CADA paso en que un atacante del humano
+        que puede "assign combat damage as though it weren't blocked" (Ruxa, Siege
+        Behemoth, Thorn Elemental) hace daño, el humano decide para ese paso (doble
+        golpe: dos decisiones). Los bots deciden en el motor (su política)."""
+        g = self.g
+        declared = [a for a in declared if a in a.controller.battlefield]
+        combatants = list(declared) + [b for a in declared for b in a.blocked_by]
+        if any(self._deals_in(x, "first") for x in combatants if x in x.controller.battlefield):
+            # hay paso de daño de primer golpe: decidir, hacerlo, y después el normal
+            def _first():
+                g._finish_combat(declared, stop_before_eoc=True, stop_after_first_strike=True)
+                g.sba()
+                if len(g.alive()) <= 1:
+                    self._finish()
+                    raise _Paused()
+                self._ask_unblocked(declared, "regular", lambda: self._regular_now(declared, cont), cont)
+            self._ask_unblocked(declared, "first", _first, cont)
+            return
+        self._ask_unblocked(declared, "regular", lambda: self._damage_now(declared, cont), cont)
+
+    def _regular_now(self, declared, cont):
+        self.g._regular_damage_step(declared, stop_before_eoc=True)
+        self._after_damage(declared, cont)
+
+    def _damage_now(self, declared, cont):
+        self.g._finish_combat(declared, stop_before_eoc=True)
+        self._after_damage(declared, cont)
+
+    def _after_damage(self, declared, cont):
+        g = self.g
+        g.sba()
+        if len(g.alive()) <= 1:
+            self._finish()
+            raise _Paused()
+        # paso de fin de combate: ventana para lo que se activa "only during the end
+        # of combat step" (Desert)
+        g._eoc_step = True
+        if self._open_window("end_combat", g.ap(), lambda: self._resume_flow(
+                lambda: self._end_combat(declared), cont), declared=declared):
+            raise _Paused()
+        self._end_combat(declared)
+
+    def _end_combat(self, declared):
+        g = self.g
+        g._eoc_step = False
+        g._end_combat_step(declared)
+        g.sba()
+        if len(g.alive()) <= 1:
+            self._finish()
+            raise _Paused()
+
+    # -- ventanas de prioridad del humano en pasos de combate -------------- #
+    def _cast_ok(self, c):
+        """¿Se cumple el "cast this spell only …" de la carta ahora?"""
+        coi = getattr(c, "cast_only_if", None)
+        if coi is None:
+            return True
+        try:
+            return bool(coi(self.g, self.human()))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _window_relevant(self, window):
+        """¿El humano tiene algo que hacer en este paso? (si no, no se pausa)."""
+        me = self.human()
+        g = self.g
+        if window == "declare_attackers":
+            return self._has_instant_response(me) or bool(self._usable_abilities()) or any(
+                e["playable"] for e in self._susp_entries())
+        if any(window in (getattr(c, "cast_windows", None) or ()) and _fast(c, g) and self._fast_payable(me, c)
+               and self._cast_ok(c) for c in me.hand):
+            return True                  # hechizo que solo se lanza en este paso (Master Warcraft)
+        return any(ab.get("timing") == window for _pm, _j, ab in self._usable_abilities())
+
+    def _open_window(self, window, p, on_close, **extra):
+        """Abre una ventana de prioridad del humano en un paso de combate (modo
+        "react", tipo "step") si tiene algo relevante. True si la abrió."""
+        hu = self.human()
+        if hu.lost or len(self.g.alive()) <= 1 or not self._window_relevant(window):
+            return False
+        self._react_ctx = {"window": window, "p": p, "on_close": on_close, **extra}
+        self.mode = "react"
+        self.phase = "react"
+        return True
 
     # -- acciones de defensa (respuesta a un ataque) --------------------- #
     def _defense_incoming(self):
-        me = self.human()
+        defs = getattr(self, "_block_defs", None) or [self.human()]
         return [a for a in self._declared
-                if a in a.controller.battlefield and self.g._def_player(a) is me]
+                if a in a.controller.battlefield and self.g._def_player(a) in defs]
 
     def _auto_targets_def(self, card):
         ts = getattr(card, "target_spec", None)
@@ -582,16 +994,29 @@ class InteractiveGame:
             return legal[:n]
         return self._auto_targets(card)
 
-    def respond(self, i, target_uids=None, mode=None):
-        """Lanza un instantáneo / carta con destello desde la mano en una ventana de
+    def respond(self, i, target_uids=None, mode=None, zone=None):
+        """Lanza un instantáneo / carta con destello desde la mano (o de la cima de la
+        biblioteca con un permiso "as though it had flash": Elsha) en una ventana de
         combate (defensa antes de bloquear, o el paso de daño tras los bloqueos)."""
         if self.mode not in ("defense", "combat"):
             return self.state()
         me = self.human()
-        if 0 <= i < len(me.hand):
+        if zone == "top":
+            top = self._top_flash(me)
+            if top is not None:
+                spec = getattr(top, "target_spec", None)
+                tgt = (self._chosen_targets(top, target_uids) if target_uids
+                       else self._auto_targets_def(top)) if spec else None
+                self.g.cast_from_top(me, targets=tgt)
+                self.g.sba()
+                if len(self.g.alive()) <= 1:
+                    self.mode = None
+                    self._finish()
+            return self.state()
+        if i is not None and 0 <= i < len(me.hand):
             c = me.hand[i]
             fast = _fast(c, self.g)
-            if fast and self._fast_payable(me, c):
+            if fast and self._fast_payable(me, c) and self._cast_ok(c):
                 modes = getattr(c, "modes", ())
                 chosen = spec = None
                 if modes and mode is not None and 0 <= mode < len(modes):
@@ -610,66 +1035,44 @@ class InteractiveGame:
         return self.state()
 
     def resolve_defense(self, pairs=None):
-        """Aplica los bloqueos elegidos (pairs: [{attacker,blocker}]) y el daño;
-        después completa el turno del atacante y sigue."""
+        """Aplica los bloqueos elegidos (pairs: [{attacker,blocker}]) de cada defensor
+        cuyos bloqueos decide el humano (él mismo, u otro si el humano "elige cómo
+        bloquean": Master Warcraft / Odric); el resto bloquea solo. Sigue el combate."""
         if self.mode != "defense":
             return self.state()
-        me = self.human()
+        g = self.g
         p = self._attacker
+        defs = getattr(self, "_block_defs", None) or [self.human()]
         declared = [a for a in self._declared if a in a.controller.battlefield]
-        incoming = [a for a in declared if self.g._def_player(a) is me]
-        amap = {a.uid: a for a in incoming}
-        bmap = {pm.uid: pm for pm in me.creatures()}
-        human_pairs = []
-        for pr in (pairs or []):
-            a = amap.get(pr.get("attacker"))
-            b = bmap.get(pr.get("blocker"))
-            if a is not None and b is not None:
-                human_pairs.append((a, b))
-        self.g._apply_block_pairs(incoming, human_pairs)
-        for d in self.g.opponents(p):
-            if d is me:
-                continue
-            self.g._ai_block(d, declared)
-        self.g.sba()
-        if len(self.g.alive()) <= 1:
-            self.mode = None
-            self._finish()
-            return self.state()
-        # bloqueos declarados: se abre el PASO DE DAÑO, donde el humano puede lanzar
-        # trucos antes de que se resuelva el daño (regla: prioridad tras bloquear).
-        return self._enter_combat_damage(declared,
-                                         resume=lambda: self._resume_after_defense(p))
-
-    def _resume_after_defense(self, p):
-        """Tras aplicar el daño del combate en un turno rival: completa el turno del
-        atacante (main 2 + fin), reanudable por reacción."""
-        self._declared = []
-        if self._ai_steps(p, "main2"):
-            return self.state()
-        self._advance_to_human()
-        return self.state()
-
-    def _enter_combat_damage(self, declared, resume):
-        """Abre la ventana de daño de combate (post-bloqueo): el humano puede lanzar
-        instantáneos y luego pulsar 'Aplicar daño' (finish_combat). Si no tiene ningún
-        instantáneo pagable, no hay nada que responder: aplica el daño directo."""
-        # salimos del modo de declaración (defense/None): a partir de acá o abrimos
-        # la ventana "combat" o resolvemos el daño de una.
+        amap = {a.uid: a for a in declared}
+        for d in defs:
+            incoming = [a for a in declared if g._def_player(a) is d]
+            bmap = {pm.uid: pm for pm in d.creatures()}
+            human_pairs = []
+            for pr in (pairs or []):
+                a = amap.get(pr.get("attacker"))
+                b = bmap.get(pr.get("blocker"))
+                if a is not None and b is not None and a in incoming:
+                    human_pairs.append((a, b))
+            g._apply_block_pairs(incoming, human_pairs)
+        if any(d is not self.human() for d in defs):
+            g.log(f"{self.human().name} elige los bloqueos de " + ", ".join(d.name for d in defs))
+        cont = getattr(self, "_defense_cont", None) or (lambda: self._resume_ai(p, "main2"))
+        self._block_defs = None
+        self._defense_cont = None
         self.mode = None
         self._declared = []
-        if not self._has_instant_response(self.human(), declared):
-            self.g._finish_combat([a for a in declared if a in a.controller.battlefield])
-            self.g.sba()
-            if len(self.g.alive()) <= 1:
+
+        def _rest():
+            for d in g.opponents(p):
+                if d not in defs:
+                    g._ai_block(d, declared)
+            g.sba()
+            if len(g.alive()) <= 1:
                 self._finish()
-                return self.state()
-            return resume()
-        self._combat_declared = declared
-        self._combat_resume = resume
-        self.mode = "combat"
-        self.phase = "combat"
-        return self.state()
+                raise _Paused()
+            self._combat_tail(p, declared, cont)
+        return self._resume_flow(_rest, cont)
 
     def finish_combat(self):
         """Aplica el daño de combate tras la ventana post-bloqueo y sigue."""
@@ -677,19 +1080,15 @@ class InteractiveGame:
             return self.state()
         declared = [a for a in self._combat_declared
                     if a in a.controller.battlefield]
-        resume = self._combat_resume
+        cont = self._combat_resume
+        if cont is None:
+            def cont():
+                self._advance_to_human()
+                return self.state()
         self._combat_declared = []
         self._combat_resume = None
         self.mode = None
-        self.g._finish_combat(declared)
-        self.g.sba()
-        if len(self.g.alive()) <= 1:
-            self._finish()
-            return self.state()
-        if resume is not None:
-            return resume()
-        self._advance_to_human()
-        return self.state()
+        return self._resume_flow(lambda: self._combat_damage_step(declared, cont), cont)
 
     def _my_turn(self):
         return self.phase == "main" and self.g.active_index == self.human_index
@@ -721,6 +1120,10 @@ class InteractiveGame:
         "any_acel": lambda pm: pm.is_creature() or bool({"artifact", "enchantment", "land"} & set(pm.card.types)),
         "ben_artifact": lambda pm: "artifact" in pm.card.types,
         "ben_creature": lambda pm: pm.is_creature(),
+        # "target attacking creature" (Desert) / "target creature that's attacking you"
+        "attacking_creature": lambda pm: pm.is_creature() and pm.attacking is not None,
+        "attacking_you": lambda pm: pm.is_creature() and pm.attacking is not None and (
+            pm.attacking is getattr(getattr(pm, "game", None), "interactive_human", False)),
     }
 
     def _perm_pool(self, pred):
@@ -834,7 +1237,8 @@ class InteractiveGame:
     _MUST_TARGET = {"own_creature", "opp_creature", "opp_player", "own_perm",
                     "stack_spell", "any_artifact", "any_enchantment", "any_art_ench",
                     "any_planeswalker", "any_nonland", "any_perm", "any_acel",
-                    "ben_artifact", "ben_creature", "own_nt_artifact", "own_nonpilot"}
+                    "ben_artifact", "ben_creature", "own_nt_artifact", "own_nonpilot",
+                    "attacking_creature", "attacking_you"}
 
     def _has_legal_target(self, card, precomputed=None):
         """False sólo si la carta EXIGE objetivo, no es modal y no hay ninguno legal.
@@ -958,6 +1362,7 @@ class InteractiveGame:
         }
 
     # -- acciones del humano --------------------------------------------- #
+    @_sync_retry
     def play_land(self, i):
         if not self._my_turn():
             return self.state()
@@ -969,6 +1374,7 @@ class InteractiveGame:
             self.g.sba()
         return self.state()
 
+    @_sync_retry
     def cast(self, i=None, zone="hand", target_uids=None, mode=None):
         if not self._my_turn():
             return self.state()
@@ -1334,6 +1740,7 @@ class InteractiveGame:
         targets = self._chosen_targets(c, target_uids, spec=spec) if spec else None
         self.g.play_from_exile(p, c, targets=targets, chosen_modes=chosen)
 
+    @_sync_retry
     def foretell(self, i):
         """Predice (foretell) una carta de la mano (delega en el motor)."""
         if not self._my_turn():
@@ -1344,6 +1751,7 @@ class InteractiveGame:
             self.g.foretell_card(p, p.hand[i])
         return self.state()
 
+    @_sync_retry
     def activate_gy(self, i, index=0, target_uids=None):
         """Fase C: activa una habilidad de una carta EN EL CEMENTERIO (delega)."""
         if not self._my_turn():
@@ -1354,6 +1762,7 @@ class InteractiveGame:
             self.g.activate_gy_ability(p, p.graveyard[i], index)
         return self.state()
 
+    @_sync_retry
     def attack(self, uids=None, target_index=None, assign=None, target_pw=None):
         """Declara atacantes. Con `assign` (lista de {uid, target, pw}) cada atacante
         puede ir contra un rival o planeswalker distinto. Si no, todos los `uids`
@@ -1404,16 +1813,11 @@ class InteractiveGame:
                 self._finish()
                 return self.state()
             return self._after_human_combat(p)
-        # los rivales bloquean; después se abre el PASO DE DAÑO para que el humano
-        # pueda lanzar un truco antes de que se resuelva el daño.
-        for defender in self.g.opponents(p):
-            self.g._ai_block(defender, declared)
-        self.g.sba()
-        if len(self.g.alive()) <= 1:
-            self._finish()
-            return self.state()
-        return self._enter_combat_damage(declared,
-                                         resume=lambda: self._after_human_combat(p))
+        # los rivales bloquean (o el humano elige cómo, si "elige qué criaturas
+        # bloquean": Master Warcraft / Odric); después el PASO DE DAÑO (ventana para
+        # trucos), el daño y el paso de fin de combate (con su ventana).
+        cont = lambda: self._after_human_combat(p)      # noqa: E731
+        return self._resume_flow(lambda: self._combat_after_declare(p, declared, cont), cont)
 
     def _after_human_combat(self, p):
         """Tras el daño del combate propio del humano: maneja combate adicional y
@@ -1432,6 +1836,7 @@ class InteractiveGame:
         self.phase = "main"
         return self.state()
 
+    @_sync_retry
     def activate(self, uid, index=0):
         """Activa una habilidad de lealtad de un planeswalker del humano."""
         if not self._my_turn():
@@ -1462,6 +1867,7 @@ class InteractiveGame:
                 self._finish()
         return self.state()
 
+    @_sync_retry
     def end_turn(self):
         if not self._my_turn():
             return self.state()
@@ -1506,6 +1912,33 @@ class InteractiveGame:
             self._ctrl_restore = None
             self.g.interactive_human = self.human()
         self._advance_to_human()
+
+    # -- reintento con la decisión del humano (Game.sync_choice) ---------- #
+    def _sync_possible(self):
+        """¿El humano tiene (o puede llegar a tener) un reemplazo que le pregunta
+        antes del evento? Solo entonces se guarda el estado previo a cada acción."""
+        hu = self.human()
+        return any(getattr(c, "sync_choice_src", False) for z in (
+            hu.library, hu.hand, hu.command, hu.graveyard, hu.exile) for c in z) or any(
+            getattr(pm.card, "sync_choice_src", False) for pm in hu.battlefield)
+
+    def _quiet(self):
+        return (self.phase == "main" and self._my_turn() and self.mode is None
+                and self.g.pending_choice is None and not self.g.choice_queue)
+
+    def _sync_snapshot(self):
+        st = {k: (list(v) if isinstance(v, list) else v) for k, v in self.__dict__.items()
+              if k not in ("g", "players", "_undo")}
+        return copy.deepcopy(self.g, {id(self): self}), st, len(self._undo)
+
+    def _sync_restore(self, snap):
+        g, st, n_undo = snap
+        self.g = g
+        self.players = self.g.players
+        self.__dict__.update(st)
+        del self._undo[n_undo:]
+        self.g.interactive_human = self.human()
+        self.g._fast_cast = None
 
     # -- deshacer jugada (fase principal del humano) --------------------- #
     def _snapshot(self):
@@ -1806,6 +2239,11 @@ class InteractiveGame:
                 elif not p.can_pay_for(ab.get("cost"), pm, ab.get("spend_as_any"),
                                        exclude={pm} if ab.get("tap") else None):
                     reason = "sin maná"
+                elif ab.get("timing") and not self.g.in_step(ab["timing"]):
+                    reason = {"end_combat": "solo en el paso de fin de combate",
+                              "begin_combat": "solo al inicio del combate",
+                              "declare_attackers": "solo al declarar atacantes",
+                              "declare_blockers": "solo al declarar bloqueadores"}.get(ab["timing"], "fuera de momento")
                 elif not self.g.ability_allowed(pm, i, ab):
                     reason = ("ya usada" if ab.get("once") or ab.get("once_turn")
                               else "no atacó este turno" if ab.get("boast")
@@ -1871,6 +2309,8 @@ class InteractiveGame:
                 "exile_play": exile_play,
                 "foretell_hand": foretell_hand,
                 "gy_abilities": gy_abilities,
+                # habilidades de cartas SUSPENDIDAS (Greater Gargadon): en cualquier momento
+                "susp_abilities": self._susp_entries() if self._my_turn() else [],
                 "attack_targets": atk_targets,
                 "can_attack": self._my_turn() and not self.attacked,
                 "can_undo": self.can_undo(),
@@ -1879,6 +2319,7 @@ class InteractiveGame:
                 "mana_pool": p.pool_str(),       # maná flotante en la reserva ("{B}{B}{R}")
                 "mana_sources": len(p.mana_sources())}
 
+    @_sync_retry
     def activate_ability(self, uid, index=0, target_uids=None, x=None):
         if not self._my_turn():
             return self.state()
@@ -1997,6 +2438,16 @@ class InteractiveGame:
                 "allow_none": False, "_apply": _apply,
             }
             return self.state()
+        if ab.get("pay_ask") is not None:
+            # coste no-maná con elección (qué exiliar, de qué cementerio…): lo elige el humano
+            _hp = getattr(self.g, "_human_pref", None) or {}
+
+            def _go(ans, _pm=pm, _i=index, _tg=tgt, _x=x, _h=_hp):
+                self._with_prefs({**_h, "pay": dict(ans)},
+                                 lambda: self.g.activate_ability(_pm, _i, targets=_tg, x=(_x or 0)))
+                self.g.sba()
+            self._ask_dynamic(lambda a: ab["pay_ask"](self.g, pm, a), _go)
+            return self.state()
         self.g.activate_ability(pm, index, targets=tgt, x=(x or 0))
         self.g.sba()
         return self.state()
@@ -2083,10 +2534,34 @@ class InteractiveGame:
             self.g.sba()
         return self.state()
 
+    def _response_entries(self, me):
+        """Hechizos que el humano puede lanzar ahora a velocidad de instantáneo:
+        instantáneos/destello de la mano (cuya restricción de momento se cumpla) y la
+        cima de la biblioteca con permiso de destello (Elsha)."""
+        out = [{
+            "i": i, "name": c.name, "cost": _cost_str(c),
+            "target_spec": getattr(c, "target_spec", None),
+            "target_count": getattr(c, "target_count", 1),
+            "targets": self._targets_for(c),
+            "modes": self._modes_for(c), "mode_pick": self.g.mode_pick_for(me, c),
+        } for i, c in enumerate(me.hand)
+            if _fast(c, self.g) and self._fast_payable(me, c) and self._cast_ok(c)]
+        top = self._top_flash(me)
+        if top is not None:
+            out.append({"i": -1, "zone": "top", "name": f"{top.name} (cima de la biblioteca)",
+                        "cost": _cost_str_cost(self.g.effective_cost(me, top)),
+                        "target_spec": getattr(top, "target_spec", None),
+                        "target_count": getattr(top, "target_count", 1),
+                        "targets": self._targets_for(top), "modes": [], "mode_pick": 1})
+        return out
+
     def _defense_state(self):
-        """Datos de la ventana de defensa: quién me ataca, con qué puedo bloquear
-        y qué instantáneos puedo lanzar en respuesta."""
+        """Datos de la ventana de defensa: quién ataca, con qué se puede bloquear
+        (las criaturas del humano, o las de los rivales cuyos bloqueos elige: Master
+        Warcraft / Odric) y qué instantáneos puede lanzar en respuesta."""
         me = self.human()
+        g = self.g
+        defs = getattr(self, "_block_defs", None) or [me]
         incoming = self._defense_incoming()
         attackers = [{
             "uid": a.uid, "name": a.name, "power": a.power, "toughness": a.toughness,
@@ -2096,6 +2571,7 @@ class InteractiveGame:
             # (un Permanent tiene .card; el jugador no).
             "vs_pw": (getattr(a.attacking, "name", None)
                       if hasattr(a.attacking, "card") else None),
+            "vs": g._def_player(a).name if g._def_player(a) is not None else "",
             "flying": a.has("flying"),   # solo bloqueable con volar/alcance
             "sector": self.g.sector_of(a),
         } for a in incoming]
@@ -2103,51 +2579,105 @@ class InteractiveGame:
             "uid": pm.uid, "name": pm.name, "power": pm.power, "toughness": pm.toughness,
             "can_block_flyers": pm.has("flying") or pm.has("reach"),
             # a qué atacantes puede bloquear de verdad (vuelo, evasiones, sectores…)
-            "can_block": [a.uid for a in incoming if self.g.can_block_pair(a, pm)],
+            "can_block": [a.uid for a in incoming
+                          if g._def_player(a) is d and self.g.can_block_pair(a, pm)],
             "sector": self.g.sector_of(pm),
-        } for pm in me.creatures() if pm.can_block_now()]
-        responses = [{
-            "i": i, "name": c.name, "cost": _cost_str(c),
-            "target_spec": getattr(c, "target_spec", None),
-            "target_count": getattr(c, "target_count", 1),
-            "targets": self._targets_for(c),
-            "modes": self._modes_for(c), "mode_pick": self.g.mode_pick_for(me, c),
-        } for i, c in enumerate(me.hand)
-            if _fast(c, self.g)
-            and self._fast_payable(me, c)]
+            "owner": d.name, "mine": d is me,
+        } for d in defs for pm in d.creatures() if pm.can_block_now()]
         return {
             "stage": "declare",
             "face_up": self._face_up_opts(),
             "from": self._attacker.name if self._attacker else "",
+            # el humano elige los bloqueos de OTROS jugadores (Master Warcraft / Odric)
+            "chooser": any(d is not me for d in defs),
+            "defenders": [d.name for d in defs],
             "attackers": attackers,
             "blockers": blockers,
-            "responses": responses,
+            "responses": self._response_entries(me),
             "abilities": self._instant_abilities(),        # activar habilidades ahora
             "gy_abilities": self._instant_gy_abilities(),
-            "incoming_damage": sum(a["power"] for a in attackers),
+            "susp_abilities": self._susp_entries(),
+            "incoming_damage": sum(a["power"] for a in attackers if a["vs"] == me.name),
         }
 
-    def _instant_abilities(self):
-        """Habilidades activadas de los permanentes del humano usables AHORA
-        (pagables, sin girar las ya giradas). Para ventanas de respuesta/combate."""
+    def _usable_abilities(self):
+        """(perm, índice, habilidad) del humano activables AHORA a velocidad de
+        instantáneo: no de conjuro, pagables, permitidas (una vez, "activate only
+        during …", condición) y con algún objetivo legal si lo exigen."""
         me = self.human()
+        g = self.g
         out = []
-        for pm in me.battlefield:
+        for pm in list(me.battlefield):
             for j, ab in enumerate(getattr(pm.card, "activated_abilities", ()) or ()):
                 if ab.get("sorcery_speed") and not (str(ab.get("label", "")).startswith("Equipar")
-                                                    and self.g.instant_equip(me)):
-                    continue                       # a velocidad de conjuro: no en combate
+                                                    and g.instant_equip(me)):
+                    continue                       # a velocidad de conjuro
                 if ab.get("tap") and (pm.tapped or _sick(pm)):
                     continue
                 if not me.can_pay(ab.get("cost"), exclude={pm} if ab.get("tap") else None):
                     continue
+                try:
+                    if not g.ability_allowed(pm, j, ab):
+                        continue
+                    if ab.get("can") is not None and not ab["can"](g, pm):
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+                if self._extra_cost_reason(me, pm, ab):
+                    continue
                 spec = ab.get("target_spec")
-                out.append({"uid": pm.uid, "name": pm.name, "index": j,
-                            "label": ab.get("label", "Habilidad"),
-                            "cost": _cost_str_cost(ab.get("cost")),
-                            "target_spec": spec, "target_count": ab.get("target_count", 1),
-                            "targets": self._targets_for_spec(spec) if spec else []})
+                if spec in self._MUST_TARGET and spec not in self._STACK_SPECS \
+                        and ab.get("target_count", 1) >= 1 and not self._ability_target_opts(pm, spec):
+                    continue
+                out.append((pm, j, ab))
         return out
+
+    _STACK_SPECS = ("stack_spell", "stack_ability", "stack_obj")
+
+    def _ability_target_opts(self, pm, spec):
+        prev = getattr(self.g, "_targeting_src", None)
+        self.g._targeting_src = pm
+        try:
+            return self._targets_for_spec(spec)
+        finally:
+            self.g._targeting_src = prev
+
+    def _ability_entry(self, pm, j, ab):
+        spec = ab.get("target_spec")
+        if spec in self._STACK_SPECS:
+            spec = None                  # apunta al objeto de la pila: se elige solo
+        return {"uid": pm.uid, "name": pm.name, "index": j,
+                "label": ab.get("label", "Habilidad"),
+                "cost": _cost_str_cost(ab.get("cost")),
+                "target_spec": spec, "target_count": ab.get("target_count", 1),
+                "targets": self._ability_target_opts(pm, spec) if spec else []}
+
+    def _ability_targets(self, pm, ab, target_uids, ctx_obj=None):
+        """Objetivos de una habilidad activada en una ventana: los elegidos por el
+        humano, el objeto de la pila al que responde, o el primero legal."""
+        spec = ab.get("target_spec")
+        if ab.get("is_copy_ability") and getattr(ctx_obj, "kind", None) in ("ability", "trigger"):
+            return [ctx_obj]
+        if spec in self._STACK_SPECS:
+            return [ctx_obj] if ctx_obj is not None else ([self.g.stack[-1]] if self.g.stack else [])
+        if not spec:
+            return None
+        prev = getattr(self.g, "_targeting_src", None)
+        self.g._targeting_src = pm
+        try:
+            if target_uids:
+                return self._chosen_targets(pm.card, target_uids, spec=spec)
+            opts = self._targets_for_spec(spec)
+            if not opts:
+                return []
+            return self._chosen_targets(pm.card, [opts[0].get("uid", opts[0].get("idx"))], spec=spec)
+        finally:
+            self.g._targeting_src = prev
+
+    def _instant_abilities(self):
+        """Habilidades activadas de los permanentes del humano usables AHORA. Para
+        ventanas de respuesta/combate."""
+        return [self._ability_entry(pm, j, ab) for pm, j, ab in self._usable_abilities()]
 
     def _instant_gy_abilities(self):
         me = self.human()
@@ -2160,6 +2690,72 @@ class InteractiveGame:
                                 "cost": _cost_str_cost(ab.get("cost"))})
         return out
 
+    # -- decisiones de coste del humano al activar ------------------------ #
+    def _ask_dynamic(self, nextq, finish, answers=None, on_abort=None):
+        """Preguntas encadenadas que dependen de las respuestas previas:
+        nextq(answers) -> None | (clave, prompt, [(etiqueta, valor)]). Si no hay
+        con qué pagar, no se activa (`on_abort`)."""
+        answers = {} if answers is None else answers
+        q = nextq(answers)
+        if q is None:
+            finish(answers)
+            return
+        key, prompt, opts = q
+        if not opts:
+            if on_abort is not None:
+                on_abort()               # sin forma de pagar: no se activa
+            return
+        if len(opts) == 1:
+            answers[key] = opts[0][1]
+            self._ask_dynamic(nextq, finish, answers, on_abort)
+            return
+
+        def _apply(idx, _o=opts, _k=key):
+            if idx is None or not (0 <= idx < len(_o)):
+                if on_abort is not None:
+                    on_abort()
+                return
+            answers[_k] = _o[idx][1]
+            self._ask_dynamic(nextq, finish, answers, on_abort)
+        self.g.pending_choice = {
+            "kind": "cost_pick", "prompt": prompt, "allow_none": False, "_apply": _apply,
+            "options": [{"i": i, "name": lab, "ok": True} for i, (lab, _v) in enumerate(opts)]}
+
+    def _activate_with_questions(self, pm, index, tgt, then, x=0):
+        """Activa una habilidad del humano preguntándole antes los costes que elige:
+        qué sacrificar (`sacrifice_other`) y los costes no-maná con elección
+        (`pay_ask(game, perm, respuestas)`: qué exiliar, de qué cementerio…)."""
+        hu = self.human()
+        g = self.g
+        ab = pm.card.activated_abilities[index]
+        sac_o = ab.get("sacrifice_other")
+        sac_qs = []
+        if sac_o:
+            pool = g._sacrifice_candidates(hu, sac_o["type"], 999, exclude=pm)
+            n = sac_o["count"]
+            if len(pool) > n:
+                sac_qs = [("sac", "sacrifice", f"«{ab.get('label', '')}»: elegí qué sacrificar"
+                           + (f" ({k + 1} de {n})" if n > 1 else "") + ".",
+                           [(self._pm_label(v), v) for v in pool]) for k in range(n)]
+
+        def _go(prefs):
+            self._with_prefs(prefs, lambda: g.activate_ability(pm, index, targets=tgt, x=x))
+            g.sba()
+            then()
+
+        def _after_sac(ans):
+            prefs = {"sac": ans.get("sac") or []} if sac_qs else {}
+            pay_ask = ab.get("pay_ask")
+            if pay_ask is not None:
+                self._ask_dynamic(lambda a: pay_ask(g, pm, a), lambda a: _go({**prefs, "pay": dict(a)}),
+                                  on_abort=then)
+            else:
+                _go(prefs)
+        if sac_qs:
+            self._ask_chain(sac_qs, _after_sac)
+        else:
+            _after_sac({})
+
     def activate_in_combat(self, uid, index=0, target_uids=None):
         """Activa una habilidad de un permanente del humano DURANTE la defensa o el
         paso de daño (pump, hacer una ficha para bloquear, remoción activada…).
@@ -2167,16 +2763,15 @@ class InteractiveGame:
         if self.mode not in ("defense", "combat"):
             return self.state()
         pm = next((p for p in self.human().battlefield if p.uid == uid), None)
-        if pm is not None:
-            abs_ = getattr(pm.card, "activated_abilities", ()) or ()
-            spec = abs_[index].get("target_spec") if 0 <= index < len(abs_) else None
-            tgt = (self._chosen_targets(pm.card, target_uids, spec=spec) if target_uids
-                   else self._auto_targets(pm.card)) if spec else None
-            self.g.activate_ability(pm, index, targets=tgt)
-            self.g.sba()
-            if len(self.g.alive()) <= 1:
-                self.mode = None
-                self._finish()
+        abs_ = (getattr(pm.card, "activated_abilities", ()) or ()) if pm is not None else ()
+        if pm is not None and 0 <= index < len(abs_):
+            tgt = self._ability_targets(pm, abs_[index], target_uids)
+
+            def _then():
+                if len(self.g.alive()) <= 1:
+                    self.mode = None
+                    self._finish()
+            self._activate_with_questions(pm, index, tgt, _then)
         return self.state()
 
     def activate_gy_in_combat(self, i, index=0, target_uids=None):
@@ -2187,6 +2782,70 @@ class InteractiveGame:
         if 0 <= i < len(hu.graveyard):
             self.g.activate_gy_ability(hu, hu.graveyard[i], index)
             self.g.sba()
+        return self.state()
+
+    # -- cartas SUSPENDIDAS con habilidad (Greater Gargadon) ---------------- #
+    def _susp_list(self):
+        me = self.human()
+        return [e for e in list(getattr(self.g, "suspended", ()) or ())
+                if e["player"] is me and getattr(e["card"], "susp_ability", None)]
+
+    def _susp_entries(self):
+        out = []
+        for k, e in enumerate(self._susp_list()):
+            sa = e["card"].susp_ability
+            try:
+                pool = list(sa["pool"](self.g, e))
+            except Exception:  # noqa: BLE001
+                pool = []
+            out.append({"i": k, "name": e["card"].name, "label": sa.get("label", "Habilidad"),
+                        "counters": e.get("n", 0), "playable": bool(pool),
+                        "targets": [{"uid": pm.uid, "name": pm.name, "from": "tuyo"} for pm in pool]})
+        return out
+
+    def _activate_suspended(self, i, uid=None, then=None):
+        """Usa la habilidad de una carta suspendida (en cualquier momento con
+        prioridad). Si el coste pide elegir (qué sacrificar), pregunta."""
+        then = then or (lambda: None)
+        lst = self._susp_list()
+        if i is None or not (0 <= i < len(lst)):
+            then()
+            return
+        e = lst[i]
+        sa = e["card"].susp_ability
+        pool = list(sa["pool"](self.g, e))
+
+        def _do(v):
+            if v in pool and e in self.g.suspended:
+                sa["activate"](self.g, e, v)
+                self.g.sba()
+            then()
+        pick = next((pm for pm in pool if pm.uid == uid), None) if uid is not None else None
+        if pick is not None or len(pool) == 1:
+            _do(pick or pool[0])
+            return
+        if not pool:
+            then()
+            return
+        self._ask_chain([("v", "sacrifice", f"{e['card'].name}: {sa.get('label', '')}. Elegí qué sacrificar.",
+                          [(self._pm_label(pm), pm) for pm in pool])],
+                        lambda ans: _do(ans.get("v")))
+
+    def activate_suspended(self, i, uid=None):
+        """Acción del humano: habilidad de una carta suspendida (su turno o una
+        ventana de combate/reacción)."""
+        if self._my_turn():
+            self._snapshot()
+        elif self.mode == "react" and self._react_ctx:
+            return self.react("suspended", i=i, uid=uid)
+        elif self.mode not in ("defense", "combat"):
+            return self.state()
+
+        def _then():
+            if len(self.g.alive()) <= 1:
+                self.mode = None
+                self._finish()
+        self._activate_suspended(i, uid, _then)
         return self.state()
 
     def _combat_damage_state(self):
@@ -2205,15 +2864,6 @@ class InteractiveGame:
                             "power": b.power, "toughness": b.toughness}
                            for b in a.blocked_by],
         } for a in declared]
-        responses = [{
-            "i": i, "name": c.name, "cost": _cost_str(c),
-            "target_spec": getattr(c, "target_spec", None),
-            "target_count": getattr(c, "target_count", 1),
-            "targets": self._targets_for(c),
-            "modes": self._modes_for(c), "mode_pick": self.g.mode_pick_for(me, c),
-        } for i, c in enumerate(me.hand)
-            if _fast(c, self.g)
-            and self._fast_payable(me, c)]
         return {
             "stage": "damage",
             "ninjutsu": self._ninjutsu_opts(),
@@ -2221,45 +2871,40 @@ class InteractiveGame:
             "attacking": attacking,
             "from": "Vos" if attacking else (self._attacker.name if self._attacker else ""),
             "attackers": atk,
-            "responses": responses,
+            "responses": self._response_entries(me),
             "abilities": self._instant_abilities(),
             "gy_abilities": self._instant_gy_abilities(),
+            "susp_abilities": self._susp_entries(),
             "can_finish": True,
         }
 
+    _WINDOW_LABELS = {"begin_combat": "Inicio del combate", "declare_attackers": "Te atacan",
+                      "end_combat": "Paso de fin de combate"}
+
     def _react_state(self):
-        """Datos de la ventana de reacción: qué hechizo lanzó el rival y con qué
-        puede responder el humano (instantáneos, habilidades, del cementerio)."""
+        """Datos de la ventana de reacción: qué hechizo lanzó el rival (o en qué paso
+        de combate estamos) y con qué puede actuar el humano."""
         me = self.human()
         ctx = self._react_ctx or {}
+        window = ctx.get("window")
         spell = ctx.get("spell")
         src = getattr(spell, "source", None)
-        responses = [{
-            "i": i, "name": c.name, "cost": _cost_str(c),
-            "target_spec": getattr(c, "target_spec", None),
-            "target_count": getattr(c, "target_count", 1),
-            "targets": self._targets_for(c),
-        } for i, c in enumerate(me.hand)
-            if _fast(c, self.g)
-            and self._fast_payable(me, c)]
-        # item 4: habilidades a velocidad de instante (permanentes y cementerio)
-        abilities = []
-        for pm in me.battlefield:
-            for j, ab in enumerate(getattr(pm.card, "activated_abilities", ()) or ()):
-                if ab.get("tap") and (pm.tapped or _sick(pm)):
-                    continue
-                if not me.can_pay(ab.get("cost"), exclude={pm} if ab.get("tap") else None):
-                    continue
-                abilities.append({"uid": pm.uid, "name": pm.name, "index": j,
-                                  "label": ab.get("label", "Habilidad"),
-                                  "cost": _cost_str_cost(ab.get("cost"))})
-        gy_abilities = []
-        for i, c in enumerate(me.graveyard):
-            for j, ab in enumerate(self.g.gy_abilities_of(me, c)):
-                if ab.get("cost") is None or me.can_pay(ab.get("cost")):
-                    gy_abilities.append({"i": i, "index": j, "name": c.name,
-                                         "label": ab.get("label", "Habilidad"),
-                                         "cost": _cost_str_cost(ab.get("cost"))})
+        abilities = self._instant_abilities()
+        if window:
+            ap = self.g.ap()
+            label = self._WINDOW_LABELS.get(window, window)
+            if window == "begin_combat":
+                label = f"Inicio del combate de {ap.name}"
+            elif window == "declare_attackers":
+                label = f"{ap.name} te ataca (antes de los bloqueos)"
+            atk = [{"uid": a.uid, "name": a.name, "power": a.power, "toughness": a.toughness,
+                    "from": a.controller.name}
+                   for pl in self.players for a in pl.battlefield if a.attacking is not None]
+            return {"spell": label, "kind": "step", "window": window, "targets": [],
+                    "from": ap.name, "attackers": atk,
+                    "responses": self._response_entries(me), "abilities": abilities,
+                    "gy_abilities": self._instant_gy_abilities(),
+                    "susp_abilities": self._susp_entries()}
         # etiqueta legible del objeto en la pila (hechizo o habilidad del rival)
         kind = getattr(spell, "kind", "spell")
         if kind in ("ability", "trigger"):
@@ -2273,9 +2918,10 @@ class InteractiveGame:
             "kind": kind,
             "targets": [u for u in tg_uids if u is not None],
             "from": spell.controller.name if spell is not None else "",
-            "responses": responses,
+            "responses": self._response_entries(me),
             "abilities": abilities,
-            "gy_abilities": gy_abilities,
+            "gy_abilities": self._instant_gy_abilities(),
+            "susp_abilities": self._susp_entries(),
         }
 
     def state(self):

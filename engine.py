@@ -142,6 +142,16 @@ _LANDWALK = {"islandwalk": "island", "swampwalk": "swamp", "forestwalk": "forest
              "mountainwalk": "mountain", "plainswalk": "plains", "desertwalk": "desert"}
 
 
+class HumanChoicePause(BaseException):
+    """La lanza `Game.sync_choice` cuando el humano debe decidir en medio de un
+    efecto: la capa interactiva restaura el estado previo a la acción, pregunta y
+    la repite con la respuesta. BaseException: no la tragan los `except Exception`
+    de los manejadores de cartas."""
+    def __init__(self, question):
+        super().__init__("human_choice")
+        self.question = question
+
+
 class ReactionPause(Exception):
     """Se lanza cuando un rival pone un hechizo en la pila y el humano puede
     responder: la partida interactiva la captura, muestra la ventana de reacción
@@ -6830,6 +6840,41 @@ class Game:
         self._run_priority_and_resolve()
         return True
 
+    def in_step(self, step: str) -> bool:
+        """¿Estamos en ese paso de combate? begin_combat | declare_attackers |
+        declare_blockers | end_combat (para "activate/cast only during …")."""
+        on = bool(getattr(self, "_combat_on", False))
+        eoc = bool(getattr(self, "_eoc_step", False))
+        if step == "end_combat":
+            return eoc
+        if step == "declare_blockers":
+            return on and bool(getattr(self, "_blocks_done", False)) and not eoc
+        if step == "declare_attackers":
+            return on and not getattr(self, "_blocks_done", False)
+        if step == "begin_combat":
+            return bool(getattr(self, "_boc_step", False))
+        return False
+
+    def sync_choice(self, player, key, prompt, options, auto):
+        """Decisión que el jugador toma EN MEDIO de un efecto (reemplazo "you may
+        instead …"), antes de que el evento ocurra. Bots/headless: `auto()`. Humano:
+        si la capa interactiva armó un punto de reintento (`_sync_armed`), devuelve
+        la respuesta ya dada (índice en `options`) o lanza HumanChoicePause para que
+        la capa pregunte y repita la acción con la respuesta. Sin reintento posible
+        devuelve NotImplemented (el llamador decide cómo preguntar)."""
+        hu = getattr(self, "interactive_human", None)
+        if hu is None or player is not hu:
+            return auto()
+        if not getattr(self, "_sync_armed", False):
+            return NotImplemented
+        q = {"key": (key, tuple(lbl for lbl, _v in options)), "prompt": prompt,
+             "options": [lbl for lbl, _v in options]}
+        ans = self.__dict__.setdefault("_sync_answers", [])
+        if ans and ans[0][0] == q["key"]:
+            idx = ans.pop(0)[1]
+            return options[idx][1] if idx is not None and 0 <= idx < len(options) else None
+        raise HumanChoicePause(q)
+
     def ability_allowed(self, perm: Permanent, index: int, ab: dict) -> bool:
         """Exhaust / Power-up: una sola vez. Boast: solo si atacó este turno y una
         vez por turno. 'Activate only if …': la condición."""
@@ -6852,6 +6897,8 @@ class Game:
             return False                 # habilidad prestada cuya fuente ya no la otorga
         if ab.get("upkeep_only") and getattr(self, "_upkeep_of", None) is not perm.controller:
             return False                 # "activate only during your upkeep"
+        if ab.get("timing") is not None and not self.in_step(ab["timing"]):
+            return False                 # "activate only during the end of combat step" (Desert)
         lr = ab.get("level_band")
         if lr and not (lr[0] <= perm.counters.get("level", 0) <= lr[1]):
             return False                 # habilidad de una banda de nivel (leveler)
@@ -7964,7 +8011,7 @@ class Game:
                 self._top_nohook = False
         return None if plain else hooks[0]
 
-    def cast_from_top(self, p: "Player") -> bool:
+    def cast_from_top(self, p: "Player", targets=None) -> bool:
         _r = self._top_permit(p)
         if _r is None:
             return False
@@ -7979,7 +8026,7 @@ class Game:
         top._cast_top_via = _via
         top._cast_top_turn = self.turn           # "if you cast a creature spell this way, …"
         try:
-            ok = self.cast(p, top)
+            ok = self.cast(p, top, targets=targets)
         finally:
             self._casting_from_top = _prev_ct
             if not ok and top in p.hand:
@@ -10133,6 +10180,16 @@ class Game:
         `self._combat_choice[kind] = (alcance, quien_elige, fn)`; el alcance es
         ("turn", n) o ("combat", n) (secuencia de combate). Si quien elige es el
         propio jugador, no cambia nada."""
+        if self.combat_chooser_who(kind, player) is None:
+            return None
+        return self._combat_choice[kind][2]
+
+    def combat_chooser_who(self, kind: str, player):
+        """Jugador que elige los atacantes/bloqueadores de `player` (o None si los
+        elige él mismo). `_combat_choice_skip == kind`: la elección ya la hizo quien
+        elige (p. ej. el humano en la capa interactiva) y el plan llega armado."""
+        if getattr(self, "_combat_choice_skip", None) == kind:
+            return None
         ent = (getattr(self, "_combat_choice", None) or {}).get(kind)
         if not ent:
             return None
@@ -10140,7 +10197,7 @@ class Game:
         cur = self.turn if scope == "turn" else getattr(self, "_combat_seq", 0)
         if n != cur or chooser is player or chooser.lost:
             return None
-        return fn
+        return chooser
 
     def gy_targetable(self) -> bool:
         """"Cards in graveyards can't be the targets of spells or abilities": algún permanente
@@ -10196,12 +10253,14 @@ class Game:
         self.emit("begin_combat", player=p)
         self.emit("each_combat", active=p)       # "at the beginning of each combat"
         self.resolve_stack()
+        self._boc_step = True                    # paso de inicio de combate (hasta declarar atacantes)
 
     def _declare_attackers(self, p: "Player", attackers: list) -> list:
         """Marca los atacantes válidos, los tapea (sin vigilancia) y dispara
         'attacks'. Devuelve la lista de Permanent que efectivamente atacan."""
         declared = []
         self._atk_declared_turn = self.turn          # "only before attackers are declared"
+        self._boc_step = False
         self._combat_seq = getattr(self, "_combat_seq", 0) + 1
         _cn = getattr(self, "_combat_n", None)       # "if it's the first combat phase of your turn"
         self._combat_n = (self.turn, (_cn[1] if _cn and _cn[0] == self.turn else 0) + 1)
@@ -10993,8 +11052,13 @@ class Game:
                     self.log(f"Bushido {bu}: {b.name} recibe +{bu}/+{bu}")
         self.sba()
 
-    def _finish_combat(self, declared: list):
-        """Valida amenaza, aplica daño (primer golpe + normal) y limpia."""
+    def _finish_combat(self, declared: list, stop_before_eoc: bool = False,
+                       stop_after_first_strike: bool = False):
+        """Valida amenaza, aplica daño (primer golpe + normal) y limpia.
+        `stop_after_first_strike` / `stop_before_eoc`: se detiene tras el paso de daño
+        de primer golpe o antes del paso de fin de combate (la capa interactiva
+        pregunta/abre una ventana ahí y sigue con `_regular_damage_step` /
+        `_end_combat_step`)."""
         self._blocks_done = True             # ya se declararon los bloqueadores
         self._coveted_check(declared)
         for a in declared:
@@ -11021,8 +11085,33 @@ class Game:
         self._combat_block_triggers(declared)
         self._combat_damage(declared, first_strike=True)
         self.sba()
+        if stop_after_first_strike:
+            return
+        self._regular_damage_step(declared, stop_before_eoc)
+
+    def _regular_damage_step(self, declared: list, stop_before_eoc: bool = False):
+        """Paso de daño normal (y luego el fin de combate) de `_finish_combat`."""
         self._combat_damage(declared, first_strike=False)
         self.sba()
+        if stop_before_eoc:
+            return
+        self._end_combat_step(declared)
+
+    def assign_as_unblocked(self, attacker, blockers, first_strike=False) -> bool:
+        """"You may have it assign its combat damage as though it weren't blocked":
+        decide su controlador en CADA paso de daño en que la criatura hace daño (doble
+        golpe: dos decisiones). La elección del humano llega en `_unblk_pick` =
+        {(combate, paso): sí/no}; si no, decide la política (bots)."""
+        picks = attacker.__dict__.get("_unblk_pick") or {}
+        key = (getattr(self, "_combat_seq", 0), "first" if first_strike else "regular")
+        if key in picks:
+            return bool(picks[key])
+        pol = attacker.controller.policy
+        fn = getattr(pol, "assign_as_unblocked", None)
+        return True if fn is None else bool(fn(self, attacker.controller, attacker, blockers))
+
+    def _end_combat_step(self, declared: list):
+        """Paso de fin de combate (segunda mitad de `_finish_combat`)."""
         # paso de fin de combate: efectos retrasados "at end of combat" (fn(game)) y
         # disparos "at end of combat [on your turn]" (evento end_combat)
         _eoc = getattr(self, "end_combat_fx", None)
@@ -11102,10 +11191,13 @@ class Game:
             if not blockers:
                 # sin bloquear pega directo; si fue bloqueado pero el bloqueador
                 # murió (p. ej. en el primer golpe), no pasa daño salvo arrolladora
-                if not a.blocked_by or a.has("trample"):
+                if not a.blocked_by or a.has("trample") or (
+                        (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked"))
+                        and self.assign_as_unblocked(a, [], first_strike)):
                     self.deal_damage(a, a.attacking, self.combat_power(a), combat=True)
                 continue
-            if (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked")) and isinstance(a.attacking, Player):
+            if (getattr(a.card, "unblocked_damage", False) or a.has("assign_unblocked")) \
+                    and self.assign_as_unblocked(a, blockers, first_strike):
                 self.deal_damage(a, a.attacking, self.combat_power(a), combat=True)
                 continue                 # Thorn Elemental: asigna como si no la bloquearan
             dt = a.has("deathtouch")
