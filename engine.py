@@ -4825,7 +4825,7 @@ class Game:
         ct = getattr(card, "cast_trigger", None)
         if ct is not None:
             self.stack.append(StackObject(
-                player, (lambda g, _e=ct, _p=player: _e(g, _p)),
+                player, (lambda g, _e=ct, _p=player, _c=card: (setattr(g, "_cast_trig_card", _c), _e(g, _p))),
                 source=card, label=f"cast-self:{card.name}", kind="trigger"))
             self.note_ability(card, "al lanzarlo", controller=player)
         # disparos "cuando lanzás un hechizo" DESPUÉS de apilar el hechizo: quedan
@@ -5468,9 +5468,14 @@ class Game:
         picks = list(getattr(obj, "chosen_modes", None) or [])
         _perm_types = {"creature", "artifact", "enchantment", "planeswalker", "land", "battle"}
 
+        _hold = {}
+
         def _resolve(g, _src=src, _ctrl=ctrl, _tgts=tgts, _picks=picks):
             prev_x = g.spell_x
             g.spell_x = getattr(_src, "_cast_x", 0) or 0     # la copia conserva X
+            _co = _hold.get("o")
+            if _co is not None:
+                _tgts = list(_co.targets or [])        # objetivos (nuevos) de la copia
             try:
                 _resolve_copy(g, _src, _ctrl, _tgts, _picks)
             finally:
@@ -5503,6 +5508,7 @@ class Game:
             # una copia no se pone en ninguna zona: deja de existir al resolverse
 
         cp = StackObject(ctrl, _resolve, source=src, targets=tgts, label=f"copy:{src.name}")
+        _hold["o"] = cp
         self.stack.append(cp)
         self.log(f"{ctrl.name} copia el hechizo {src.name}")
         if retarget and tgts and Game.copy_retarget is not None:

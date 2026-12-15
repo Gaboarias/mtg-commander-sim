@@ -37,6 +37,35 @@ def _named_wired(card, key):
     return False
 
 
+def _sig(card):
+    out = {}
+    for k, v in vars(card).items():
+        if k == "name":
+            continue
+        if callable(v):
+            out[k] = "fn"
+        elif isinstance(v, dict):
+            out[k] = tuple(sorted(map(str, v.keys())))
+        elif isinstance(v, (set, frozenset, list, tuple)):
+            out[k] = len(v)
+        else:
+            out[k] = repr(v)
+    return out
+
+
+def _parser_handles(data, text):
+    """¿El parser genérico (sin la capa fx) ya le da efecto a esta línea? Para los
+    manejadores por patrón: no duplicar lo que cardsdb ya cablea por texto."""
+    base = {k: v for k, v in (data or {}).items() if k not in ("produced_mana", "card_faces")}
+    base.update(oracle_text="", keywords=[], _no_choose=True)
+    try:
+        b = _sig(cdb.build_card_from_data(base))
+        ln = _sig(cdb.build_card_from_data(dict(base, oracle_text=text)))
+    except Exception:  # noqa: BLE001
+        return False
+    return b != ln
+
+
 def _add_etb(card, fn):
     prev = card.on_etb
 
@@ -584,6 +613,8 @@ def _pick_opp(game, ctrl, fn, bot=None):
 # --- ETB simples ("when ~ enters, create …") ---------------------------------
 @pattern(r"when (?:~|this creature|trostani) enters, create (.+? creature tokens?\b.*)")
 def _etb_tokens(card, data, text, m):
+    if _parser_handles(data, text):
+        return
     if card.on_etb is not None or _desc(m.group(1)) is None:
         return                                # el parser ya armó la entrada (o no es una ficha)
     desc = m.group(1)
@@ -593,6 +624,8 @@ def _etb_tokens(card, data, text, m):
 # --- ETB: un rival objetivo crea fichas (Hunted Lammasu/Troll, Dowsing Dagger) ---
 @pattern(r"when (?:~|this creature|this equipment|this artifact) enters, target opponent creates (.+? creature tokens?\b.*)")
 def _etb_opp_tokens(card, data, text, m):
+    if _parser_handles(data, text):
+        return
     desc = m.group(1)
     if _desc(desc) is None:
         return
@@ -614,6 +647,8 @@ def _forbidden_orchard(card, data, text, m):
 # --- "at the beginning of your end step, each player creates …" (Grismold) -----
 @pattern(r"at the beginning of your end step, each player creates (.+? creature tokens?\.?)")
 def _eot_each_player_tokens(card, data, text, m):
+    if _parser_handles(data, text):
+        return
     desc = m.group(1)
     if _desc(desc) is None:
         return
@@ -693,6 +728,8 @@ def _marneus(card, data, text, m):
 # --- Halo Fountain -------------------------------------------------------------------
 @pattern(r"(\{[^:]+\}), \{t\}, untap (a|two|fifteen) tapped creatures? you control: (.+)")
 def _halo_fountain(card, data, text, m):
+    if _parser_handles(data, text):
+        return
     cost = parse_cost(cdb.mana_cost_to_str(m.group(1).upper()))
     n = 1 if m.group(2) == "a" else cdb._count_word(m.group(2))
     body = m.group(3).strip()
@@ -790,6 +827,8 @@ def _one_with_the_kami(card, data, text, m):
 # --- dejar el campo ("~ or another nontoken creature you control leaves") -----------
 @pattern(r"whenever ~ or another nontoken creature you control leaves the battlefield, create (.+)")
 def _leaves_tokens(card, data, text, m):
+    if _parser_handles(data, text):
+        return
     body = m.group(1).strip().rstrip(".")
     res = re.fullmatch(r"an? (mutagen|junk|treasure|food|clue|blood) token", body)
     if not res and _desc(body) is None:
@@ -993,6 +1032,8 @@ def _wkabi(card, data, text, m):
 
 @pattern(r"whenever one or more (nontoken )?(goblins|vampires|vehicles) you control attack, create (.+)")
 def _one_or_more_attack(card, data, text, m):
+    if _parser_handles(data, text):
+        return
     nontoken = bool(m.group(1))
     sub = m.group(2)[:-1]
     body = m.group(3).strip().rstrip(".")
@@ -1592,19 +1633,34 @@ def _ancestral_communion(card, data, text, m):
     def ct(g, ctrl):
         if not any(ctrl.is_commander(getattr(pm.card, "_real", None) or pm.card) for pm in ctrl.battlefield):
             return
-        obj = _spell_obj(g, getattr(g, "_fx_card", None))
+        obj = _spell_obj(g, getattr(g, "_cast_trig_card", None))
         if obj is not None:
             _copy_spell(g, ctrl, obj, retarget=True)
     _add_cast_trigger(card, ct)
 
 
+def _spell_without_line(card, data, text):
+    """El parser arma mal el efecto del hechizo cuando hay una línea 'when you cast
+    this spell': se rearma el efecto con el resto del texto."""
+    oracle = cdb._strip_reminder(data.get("oracle_text") or "")
+    rest = "\n".join(ln for ln in cdb._ability_lines(oracle) if ln.strip() != text.strip())
+    if not rest.strip():
+        return
+    c2 = cdb.build_card_from_data(dict(data, oracle_text=rest))
+    if c2.on_cast_resolve is not None:
+        card.on_cast_resolve = c2.on_cast_resolve
+        card.target_spec = c2.target_spec
+        card.target_count = c2.target_count
+
+
 @line("morbid — when you cast this spell, if a creature died this turn, you may copy ~ and may choose a new target "
       "for the copy.")
 def _malicious_affliction(card, data, text, m):
+    _spell_without_line(card, data, text)
     def ct(g, ctrl):
         if getattr(g, "death_turn", None) != g.turn:
             return
-        obj = _spell_obj(g, getattr(g, "_fx_card", None))
+        obj = _spell_obj(g, getattr(g, "_cast_trig_card", None))
         if obj is None:
             return
         _may(g, ctrl, "¿Copiás el hechizo (mórbido)?", lambda: _copy_spell(g, ctrl, obj, retarget=True))
@@ -1939,10 +1995,12 @@ def _verrak(card, data, text, m):
 # reemplazos de creación de fichas
 # =========================================================================== #
 
-def _extra_tokens(g, src, batch, fn, nomult=False):
+def _extra_tokens(g, src, batch, fn, nomult=False, inherit=True):
     """Crea fichas ADICIONALES de un reemplazo: mismo lote (no re-dispara reemplazos
-    por lote), sin re-aplicar este mismo reemplazo y, si `nomult`, sin dobladores."""
-    skip = set(getattr(g, "_tok_repl_skip", None) or ())
+    por lote), sin re-aplicar este mismo reemplazo y, si `nomult`, sin dobladores.
+    `inherit=False` (reemplazos de una vez por evento): las fichas extra quedan
+    expuestas a los demás reemplazos aunque se creen dentro de otro."""
+    skip = set(getattr(g, "_tok_repl_skip", None) or ()) if inherit else set()
     prev = (getattr(g, "_tok_repl_skip", None), getattr(g, "_tok_batch_force", None), getattr(g, "_tok_nomult", False))
     g._tok_repl_skip = skip | {id(src)}
     g._tok_batch_force = batch
@@ -1978,7 +2036,7 @@ def _once_per_batch(src, batch):
 def _donatello(card, data, text, m):
     def plus(g, src, tok, batch):
         if _once_per_batch(src, batch):
-            _extra_tokens(g, src, batch, lambda: _resource(g, src.controller, "mutagen"))
+            _extra_tokens(g, src, batch, lambda: _resource(g, src.controller, "mutagen"), inherit=False)
     card.token_plus = plus
 
 
@@ -1988,7 +2046,8 @@ def _stridehangar(card, data, text, m):
     def plus(g, src, tok, batch):
         if "artifact" in tok.card.types and _once_per_batch(src, batch):
             _extra_tokens(g, src, batch, lambda: _create(
-                g, src.controller, _tpl("Thopter", (1, 1), "", "Artifact Creature", "Thopter", "Flying")))
+                g, src.controller, _tpl("Thopter", (1, 1), "", "Artifact Creature", "Thopter", "Flying")),
+                inherit=False)
     card.token_plus = plus
 
 
@@ -2429,12 +2488,19 @@ def _ixidron_pt(card, data, text, m):
 
 @line("whenever this creature evolves, create a token that's a copy of it.")
 def _watchful_radstag(card, data, text, m):
-    prev = (card.triggers or {}).get("creature_enters")
+    has_evolve = any(k.lower() == "evolve" for k in (data.get("keywords") or ()))
+    prev = None if has_evolve else (card.triggers or {}).get("creature_enters")
 
-    def cb(g, perm, **kw):
+    def cb(g, perm, entered=None, **kw):
         before = perm.counters.get("+1/+1", 0)
-        if prev is not None:
-            prev(g, perm, **kw)
+        if has_evolve:
+            # evolve: si la que entra tiene más fuerza o resistencia, +1/+1 (y "evoluciona")
+            if entered is not None and entered is not perm and entered.controller is perm.controller \
+                    and entered.is_creature() and (entered.power > perm.power or entered.toughness > perm.toughness):
+                g.add_counters(perm, "+1/+1", 1)
+                g.log(f"{perm.name} evoluciona")
+        elif prev is not None:
+            prev(g, perm, entered=entered, **kw)
         if perm.counters.get("+1/+1", 0) > before and _on_bf(perm):
             _push(g, perm.controller, lambda gg, _p=perm: _copy_tok(gg, _p.controller, _p.card), perm,
                   f"trigger:{perm.name}:evoluciona")
@@ -2469,7 +2535,7 @@ def _wedding_ring_life(card, data, text, m):
             return
         if any("artifact" in x.card.types and x.name.lower() == nm for x in player.battlefield):
             g.gain_life(me, amount)
-    _add_trig(card, "any_gain_life", cb)
+    _add_trig(card, "__x_any_gain_life", cb)
 
 
 @line("when you cast this spell, for each opponent, choose a creature that player controls. create a token that's a "
