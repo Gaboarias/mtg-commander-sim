@@ -2078,8 +2078,9 @@ class InteractiveGame:
         out = []
         for pm in me.battlefield:
             for j, ab in enumerate(getattr(pm.card, "activated_abilities", ()) or ()):
-                if ab.get("sorcery_speed"):        # a velocidad de conjuro: no en combate
-                    continue
+                if ab.get("sorcery_speed") and not (str(ab.get("label", "")).startswith("Equipar")
+                                                    and self.g.instant_equip(me)):
+                    continue                       # a velocidad de conjuro: no en combate
                 if ab.get("tap") and (pm.tapped or _sick(pm)):
                     continue
                 if not me.can_pay(ab.get("cost"), exclude={pm} if ab.get("tap") else None):

@@ -474,3 +474,220 @@ def test_death_kiss_doubles_power():
     g._declare_attackers(ops[0], [(a, ops[1])])
     run(g)
     assert a.power == 6
+
+
+# --------------------------------------------------------------------------- E–M
+
+def test_duskmantle_seer_reveals_and_drains():
+    g, me, ops = new_game()
+    put(g, real("Duskmantle Seer"), me)
+    ops[0].library.append(creature("Big", "5G", 5, 5))
+    l0 = ops[0].life
+    g.emit("upkeep", player=me)
+    run(g)
+    assert ops[0].life == l0 - 6 and ops[0].hand[-1].name == "Big"
+
+
+def test_endless_foot_assault_squad_cost():
+    c = real("Endless Foot Assault")
+    assert c.squad_cost is not None and c.squad_cost.cmc == 2
+
+
+def test_endrek_sacrificed_at_seven_thrulls():
+    g, me, ops = new_game()
+    e = put(g, real("Endrek Sahr, Master Breeder"), me)
+    for i in range(7):
+        put(g, creature(f"T{i}", "B", 1, 1, subtypes=("Thrull",)), me)
+    g.sba()
+    assert e not in me.battlefield
+
+
+def test_erdwal_investigates_twice():
+    g, me, ops = new_game()
+    put(g, real("Erdwal Illuminator"), me)
+    cardsdb._effect_any("investigate.")(g, me)
+    run(g)
+    assert sum(1 for p in me.battlefield if p.name == "Clue") == 2
+
+
+def test_etched_champion_metalcraft_protection():
+    g, me, ops = new_game()
+    ec = put(g, real("Etched Champion"), me)
+    assert "white" not in ec.protections()
+    put(g, artifact("A1"), me)
+    put(g, artifact("A2"), me)
+    assert "white" in ec.protections()
+
+
+def test_false_floor_creatures_enter_tapped():
+    g, me, ops = new_game()
+    put(g, real("False Floor"), me)
+    c = put(g, creature("C", "G", 1, 1), ops[0])
+    assert c.tapped
+
+
+def test_firespout_colors():
+    g, me, ops = new_game()
+    fs = real("Firespout")
+    flyer = put(g, creature("F", "U", 2, 2, kw=("flying",)), ops[0])
+    ground = put(g, creature("Gr", "G", 2, 2), ops[0])
+    fs._colors_spent = ["R"]
+    fs.on_cast_resolve(g, me, [])
+    run(g)
+    assert ground not in ops[0].battlefield and flyer in ops[0].battlefield
+
+
+def test_flamebraider_restricted_mana():
+    g, me, ops = new_game()
+    fb = put(g, real("Flamebraider"), me)
+    fb.summoning_sick = False
+    el = creature("Elem", "2", 3, 3, subtypes=("Elemental",))
+    other = creature("Bear", "2", 2, 2)
+    me.hand += [el, other]
+    assert not g.cast(me, other)
+    assert g.cast(me, el)
+
+
+def test_gravitational_shift():
+    g, me, ops = new_game()
+    put(g, real("Gravitational Shift"), me)
+    a = put(g, creature("A", "G", 3, 3), ops[0])
+    f = put(g, creature("F", "U", 1, 1, kw=("flying",)), ops[0])
+    assert a.power == 1 and f.power == 3
+
+
+def test_harmonious_archon_base_pt():
+    g, me, ops = new_game()
+    put(g, real("Harmonious Archon"), me)
+    a = put(g, creature("A", "G", 7, 7), ops[0])
+    assert (a.power, a.toughness) == (3, 3)
+
+
+def test_grist_is_creature_off_battlefield_only():
+    g, me, ops = new_game()
+    c = real("Grist, the Hunger Tide")
+    assert c.is_creature()
+    pm = put(g, c, me)
+    assert not pm.is_creature() and pm.is_planeswalker()
+
+
+def test_hithlain_rope_cannot_be_sacrificed():
+    g, me, ops = new_game()
+    r = put(g, real("Hithlain Rope"), me)
+    assert r not in g._sacrifice_candidates(me, "artifact", 1)
+
+
+def test_izzet_generatorium_energy_plus_and_draw():
+    g, me, ops = new_game()
+    ig = put(g, real("Izzet Generatorium"), me)
+    me.energy = 3
+    assert me.energy == 4
+    idx = next(i for i, a in enumerate(ig.card.activated_abilities) if "4+" in a.get("label", ""))
+    assert not g.ability_allowed(ig, idx, ig.card.activated_abilities[idx])
+    me.energy -= 4
+    assert g.ability_allowed(ig, idx, ig.card.activated_abilities[idx])
+
+
+def test_judoon_and_crawlspace_lines():
+    assert real("Judoon Enforcers").max_attackers_you == 1
+
+
+def test_krrik_pays_life_for_black():
+    g, me, ops = new_game()
+    put(g, real("K'rrik, Son of Yawgmoth"), me)
+    l0 = me.life
+    assert me.can_pay(parse_cost("BB"))
+    me.pay(parse_cost("BB"))
+    assert me.life == l0 - 4
+
+
+def test_kinnan_extra_mana_from_nonland():
+    g, me, ops = new_game()
+    put(g, real("Kinnan, Bonder Prodigy"), me)
+    rock = put(g, cardsdb.build_card_from_data({"name": "Rock", "mana_cost": "{2}", "type_line": "Artifact",
+                                                "oracle_text": "{T}: Add {C}."}), me)
+    assert max(me.produced(rock).values()) == 2
+
+
+def test_knowledge_is_power_counts_draws():
+    g, me, ops = new_game()
+    put(g, real("Knowledge Is Power"), me)
+    c = put(g, creature("C", "G", 1, 1), me)
+    me.draw(2, g)
+    assert c.power == 3
+
+
+def test_lazotep_plating_hexproof():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "G", 1, 1), me)
+    real("Lazotep Plating").on_cast_resolve(g, me, [])
+    assert me.has_hexproof() and c.has("hexproof")
+
+
+def test_leonin_arbiter_taxes_search():
+    g, me, ops = new_game()
+    put(g, real("Leonin Arbiter"), ops[0])
+    me.library = [land("Forest", [G], basic=True)]
+    eff = cardsdb._search_library_effect(lambda c: c.is_land(), to_battlefield=False)
+    eff(g, me)
+    assert not me.hand
+    give_lands(g, me, 2)
+    eff(g, me)
+    assert len(me.hand) == 1
+
+
+def test_lord_of_the_undead():
+    g, me, ops = new_game()
+    put(g, real("Lord of the Undead"), me)
+    z = put(g, creature("Z", "B", 2, 2, subtypes=("Zombie",)), ops[0])
+    assert z.power == 3
+
+
+def test_lotus_field_sacrifices_two_lands():
+    g, me, ops = new_game()
+    give_lands(g, me, 3)
+    put(g, real("Lotus Field"), me)
+    assert len(me.lands()) == 2
+
+
+def test_magus_of_the_vineyard_adds_mana():
+    g, me, ops = new_game()
+    put(g, real("Magus of the Vineyard"), me)
+    g.emit("each_main1", active=ops[0])
+    run(g)
+    assert ops[0].mana_pool == 2
+
+
+def test_maelstrom_nexus_cascades_first_spell():
+    g, me, ops = new_game()
+    put(g, real("Maelstrom Nexus"), me)
+    give_lands(g, me, 4)
+    me.library.append(creature("Cheap", "1", 1, 1))
+    c = creature("Bear", "3", 3, 3)
+    me.hand.append(c)
+    g.cast(me, c)
+    run(g)
+    assert any(p.name == "Cheap" for p in me.battlefield)
+
+
+def test_myriarch_copies_keywords():
+    g, me, ops = new_game()
+    my = put(g, real("Majestic Myriarch"), me)
+    put(g, creature("F", "U", 1, 1, kw=("flying", "trample")), me)
+    g.emit("each_combat", active=me)
+    run(g)
+    assert my.has("flying") and my.has("trample")
+
+
+def test_invincible_hymn_sets_life():
+    g, me, ops = new_game()
+    real("Invincible Hymn").on_cast_resolve(g, me, [])
+    assert me.life == 40 and len(me.library) == 40
+    me.library = me.library[:10]
+    real("Invincible Hymn").on_cast_resolve(g, me, [])
+    assert me.life == 10
+
+
+def test_jegantha_companion_condition():
+    c = real("Jegantha, the Wellspring")
+    assert c.companion_cond([creature("A", "1G", 1, 1)]) and not c.companion_cond([creature("B", "GG", 1, 1)])
