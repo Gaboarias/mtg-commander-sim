@@ -619,3 +619,201 @@ def test_rory_williams_suspends_itself():
     g.cast(me, rw)
     run(g)
     assert any(e["card"] is rw and e["n"] == 3 for e in g.suspended) and tokens(me, "Clue")
+
+
+def test_rosie_cotton_food_and_token_counters():
+    g, me, ops = new_game()
+    rc = put(g, real("Rosie Cotton of South Lane"), me)
+    c = put(g, creature("C", "G", 2, 2), me)
+    assert tokens(me, "Food")
+    import cards as C
+    C.make_token(g, me, "Spirit", 1, 1)
+    run(g)
+    assert c.counters.get("+1/+1", 0) + sum(t.counters.get("+1/+1", 0) for t in tokens(me, "Spirit")) >= 1
+    assert rc.counters.get("+1/+1", 0) == 0
+
+
+def test_shalai_and_hallar_damage():
+    g, me, ops = new_game()
+    put(g, real("Shalai and Hallar"), me)
+    c = put(g, creature("C", "G", 2, 2), me)
+    l0 = ops[0].life
+    g.add_counters(c, "+1/+1", 2)
+    run(g)
+    assert ops[0].life == l0 - 2
+
+
+def test_shelob_exiles_and_feeds():
+    g, me, ops = new_game()
+    sh = put(g, real("Shelob, Dread Weaver"), me)
+    o = put(g, creature("O", "B", 2, 2), ops[0])
+    g.destroy(o, "destruida")
+    run(g)
+    assert any(c.name == "O" for c in ops[0].exile)
+    give_lands(g, me, 3, colors=(B,))
+    idx = next(i for i, ab in enumerate(sh.card.activated_abilities) if "Draw" in ab.get("label", ""))
+    h0 = len(me.hand)
+    assert g.activate_ability(sh, idx)
+    run(g)
+    assert sh.counters.get("+1/+1") == 2 and len(me.hand) == h0 + 1 and any(c.name == "O" for c in ops[0].graveyard)
+
+
+def test_sibylline_soothsayer_suspends():
+    g, me, ops = new_game()
+    me.library.append(build("Big", "{4}{R}", "Sorcery", "Draw two cards."))
+    me.library.append(build("Small", "{R}", "Instant", "Draw a card."))
+    put(g, real("Sibylline Soothsayer"), me)
+    assert any(e["card"].name == "Big" and e["n"] == 3 for e in g.suspended)
+
+
+def test_sludge_monster_locks():
+    g, me, ops = new_game()
+    o = put(g, build("Flier", "{3}", "Creature — Bird", "Flying", 4, 4, keywords=("Flying",)), ops[0])
+    put(g, real("Sludge Monster"), me)
+    assert o.counters.get("slime") == 1 and not o.has("flying") and o.power == 2
+
+
+def test_spellbreaker_uncounterable():
+    g, me, ops = new_game()
+    put(g, real("Spellbreaker Behemoth"), me)
+    big = creature("Big", "4G", 6, 6)
+    obj = StackObject(me, lambda gg: None, source=big, label="spell:Big")
+    g.stack.append(obj)
+    assert not g.counter_spell(obj)
+
+
+def test_strong_rad_gain_and_enrage():
+    g, me, ops = new_game()
+    st = put(g, real("Strong, the Brutish Thespian"), me)
+    g.deal_damage(None, st, 1)
+    run(g)
+    assert me.rad == 3 and st.counters.get("+1/+1") == 3
+
+
+def test_surly_badgersaur_discards():
+    g, me, ops = new_game()
+    sb = put(g, real("Surly Badgersaur"), me)
+    g.emit("discarded", player=me, card=creature("X", "G", 1, 1))
+    g.emit("discarded", player=me, card=land("Forest", [G], basic=True))
+    run(g)
+    assert sb.counters.get("+1/+1") == 1 and tokens(me, "Treasure")
+
+
+def test_tayam_vigilance_and_wilfred():
+    g, me, ops = new_game()
+    put(g, real("Tayam, Luminous Enigma"), me)
+    c = put(g, creature("C", "G", 2, 2), me)
+    assert c.counters.get("vigilance") == 1 and c.has("vigilance")
+
+
+def test_the_beast_enters_stunned():
+    g, me, ops = new_game()
+    b = put(g, real("The Beast, Deathless Prince"), me)
+    assert b.tapped and b.counters.get("stun") == 6
+
+
+def test_flesh_is_weak_makes_artifacts():
+    g, me, ops = new_game()
+    put(g, real("The Flesh Is Weak"), me)
+    c = put(g, creature("C", "G", 3, 3), me)
+    g.add_counters(c, "+1/+1", 1)
+    g.sba()
+    assert "artifact" in c.card.types
+    c.counters["+1/+1"] = 0
+    g.sba()
+    assert "artifact" not in c.card.types
+
+
+def test_red_terror_and_wise_mothman():
+    g, me, ops = new_game()
+    rt = put(g, real("The Red Terror"), me)
+    g.deal_damage(rt, ops[0], 2)
+    run(g)
+    assert rt.counters.get("+1/+1") == 1
+    put(g, real("The Wise Mothman"), me)
+    assert ops[0].rad == 1 and me.rad == 1
+
+
+def test_thought_sponge_counts_draws():
+    g, me, ops = new_game()
+    ops[0].draw(3, g)
+    ts = put(g, real("Thought Sponge"), me)
+    assert ts.counters.get("+1/+1") == 3
+
+
+def test_transcendent_dragon_counters_and_steals():
+    g, me, ops = new_game()
+    sp = build("Divination", "{2}{U}", "Sorcery", "Draw two cards.")
+    obj = StackObject(ops[0], lambda gg: None, source=sp, label="spell:Divination")
+    g.stack.append(obj)
+    td = real("Transcendent Dragon")
+    td._resolving_cast = True
+    g.move_to_battlefield(td, me)
+    run(g)
+    assert obj not in g.stack and sp in ops[0].graveyard or sp not in ops[0].exile
+
+
+def test_turf_war_steals_land():
+    g, me, ops = new_game()
+    give_lands(g, ops[0], 1)
+    give_lands(g, me, 1)
+    put(g, real("Turf War"), me)
+    c = put(g, creature("C", "R", 2, 2), me)
+    attack(g, me, [c], ops[0])
+    g._combat_damage([c], first_strike=False)
+    run(g)
+    assert len(me.lands()) == 2
+
+
+def test_wall_of_roots_mana_once():
+    g, me, ops = new_game()
+    wr = put(g, real("Wall of Roots"), me)
+    assert me.pay(Cost(0, ("G",)))
+    assert wr.counters.get("-0/-1") == 1 and wr.toughness == 4 and not wr.tapped
+    assert not me.can_pay(Cost(0, ("G",)))
+
+
+def test_winding_constrictor():
+    g, me, ops = new_game()
+    put(g, real("Winding Constrictor"), me)
+    c = put(g, creature("C", "G", 2, 2), me)
+    g.add_counters(c, "+1/+1", 1)
+    me.energy += 2
+    assert c.counters["+1/+1"] == 2 and me.energy == 3
+
+
+def test_xolatoyac_island():
+    g, me, ops = new_game()
+    give_lands(g, me, 1, colors=(G,), name="Forest")
+    put(g, real("Xolatoyac, the Smiling Flood"), me)
+    ln = me.lands()[0]
+    assert ln.counters.get("flood") == 1 and ln.has_subtype("island") and "U" in me.produced(ln)
+
+
+def test_yannik_exiles_and_returns():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "G", 3, 3), me)
+    y = put(g, real("Yannik, Scavenging Sentinel"), me)
+    assert c not in me.battlefield and y.counters.get("+1/+1") == 3
+    g.to_graveyard(y, "destruida")
+    run(g)
+    assert any(p.name == "C" for p in me.battlefield)
+
+
+def test_yes_man_soldiers():
+    g, me, ops = new_game()
+    ym = put(g, real("Yes Man, Personal Securitron"), me)
+    ym.counters["quest"] = 2
+    g.destroy(ym, "destruida")
+    run(g)
+    assert len([t for t in tokens(me, "Soldier") if t.tapped]) == 2
+
+
+def test_zimone_primo():
+    g, me, ops = new_game()
+    put(g, real("Zimone, All-Questioning"), me)
+    give_lands(g, me, 3)
+    g.emit("end_step", player=me)
+    run(g)
+    pr = [p for p in me.battlefield if p.name.startswith("Primo")]
+    assert pr and pr[0].counters.get("+1/+1") == 3
