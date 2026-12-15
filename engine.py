@@ -5569,6 +5569,8 @@ class Game:
                 self._no_cast_types.remove(_nc)
             elif card.types & _types:
                 return False             # "players can't cast creature or planeswalker spells until …"
+        if getattr(card, "gy_target_only", False) and not self.gy_targetable():
+            return False                 # sus únicos objetivos serían cartas en cementerios
         _coi = getattr(card, "cast_only_if", None)
         if _coi is not None:
             try:
@@ -6482,6 +6484,8 @@ class Game:
         vez por turno. 'Activate only if …': la condición."""
         if perm.aura_flag("aura_no_activate"):
             return False                 # "its activated abilities can't be activated"
+        if ab.get("gy_target_only") and not self.gy_targetable():
+            return False                 # sus únicos objetivos serían cartas en cementerios
         if "artifact" in perm.card.types and any(getattr(pm.card, "artifact_act_off", False) and not pm.abilities_off()
                                                  for pl in self.players for pm in pl.battlefield):
             return False                 # Null Rod / Stony Silence
@@ -9775,6 +9779,12 @@ class Game:
         if n != cur or chooser is player or chooser.lost:
             return None
         return fn
+
+    def gy_targetable(self) -> bool:
+        """"Cards in graveyards can't be the targets of spells or abilities": algún permanente
+        con `gy_untargetable` activo lo impide."""
+        return not any(getattr(pm.card, "gy_untargetable", False) and not pm.abilities_off()
+                       for pl in self.players for pm in pl.battlefield)
 
     def stun_locked(self, perm) -> bool:
         """"Stun counters can't be removed from permanents your opponents control":

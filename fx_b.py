@@ -392,8 +392,7 @@ def _reanimate(game, ctrl, card, owner=None, tapped=False):
 
 def _gy_targetable(game):
     """Dennick / Ground Seal: 'cards in graveyards can't be the targets of spells or abilities'."""
-    return not any(getattr(pm.card, "gy_untargetable", False) and not pm.abilities_off()
-                   for pl in game.players for pm in pl.battlefield)
+    return game.gy_targetable()
 
 
 def _ex_with(perm, card, owner):

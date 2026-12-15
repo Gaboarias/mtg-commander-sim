@@ -1886,6 +1886,8 @@ def _parse_activated(oracle: str, name: str = ""):
             ln = ln.replace(mo.group(0), "")
         if flags is None:
             continue
+        if ":" in ln and _gy_target_only_text(ln.split(":", 1)[1]):
+            flags["gy_target_only"] = True       # objetivos: solo cartas en cementerios (Ground Seal)
         for ab in _parse_activated_core(ln, name):
             if flags:
                 ab = dict(ab, **flags)
@@ -6308,7 +6310,45 @@ def _prompts_itself(fn, _depth=0, _seen=None):
     return False
 
 
+_GY_TGT_RE = re.compile(r"\btarget (?:[\w'/,-]+ ){0,6}?cards? (?:with [^.]{0,60}? )?(?:in|from) (?:your |a |an "
+                        r"|an opponent's |target (?:player|opponent)'s |that player's |their |each opponent's |any )?"
+                        r"graveyards?")
+
+
+def _gy_target_only_text(text) -> bool:
+    """¿Todos los objetivos del texto son cartas en cementerios? ("exile target card from a
+    graveyard", "return target creature card from your graveyard…"). Lo no dirigido ("return
+    a creature card from your graveyard") no cuenta."""
+    t = re.sub(r"\s+", " ", _strip_reminder(text or "")).lower()
+    if "•" in t or re.search(r"\bchoose (?:one|two|three|one or more|one or both|any number)\b", t):
+        return False                         # modal: se puede elegir otro modo
+    n = len(re.findall(r"\btarget\b", t))
+    return n > 0 and len(_GY_TGT_RE.findall(t)) == n
+
+
+def _gy_guard(text, eff):
+    """Efecto cuyos objetivos son todos cartas en cementerios: sin objetivo legal (Ground Seal,
+    Dennick) no hace nada."""
+    if eff is None or not _gy_target_only_text(text):
+        return eff
+
+    def eff_gy_tgt(game, *a, _e=eff, **kw):
+        _ok = getattr(game, "gy_targetable", None)
+        if _ok is not None and not _ok():
+            game.log("las cartas en los cementerios no pueden ser objetivo: la habilidad no hace nada")
+            return None
+        return _e(game, *a, **kw)
+    eff_gy_tgt.__dict__.update(getattr(eff, "__dict__", {}))
+    return eff_gy_tgt
+
+
 def _effect_any(body: str):
+    """Efecto de un disparo / entrada / capítulo (ver _effect_any0), que respeta "cards in
+    graveyards can't be the targets…" cuando sus objetivos son cartas en cementerios."""
+    return _gy_guard(body, _effect_any0(body))
+
+
+def _effect_any0(body: str):
     """'you may <efecto>': el humano decide si lo hace (antes se aplicaba siempre)."""
     eff = _effect_any_core(body)
     if eff is None or not body:
@@ -22428,6 +22468,10 @@ def build_card_from_data(data: dict) -> Card:
             import cardfx
             c.__dict__.setdefault("_mc_printed", c.cost)   # coste impreso (costes alternativos otorgados)
             cardfx.apply(c, data)
+        # hechizo cuyos ÚNICOS objetivos son cartas en cementerios: no se puede lanzar si
+        # "cards in graveyards can't be the targets of spells or abilities" (Ground Seal)
+        if {"instant", "sorcery"} & set(c.types) and _gy_target_only_text(data.get("oracle_text", "") or ""):
+            c.gy_target_only = True
         return c
     except RecursionError:
         return _vanilla_from_data(data)

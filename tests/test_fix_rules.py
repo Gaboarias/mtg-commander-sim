@@ -369,3 +369,53 @@ def test_copy_last_ability_keeps_x():
     assert o0 - ops[0].life == 3
     g.copy_last_ability(me)                          # Strionic: re-ejecuta con el mismo X
     assert o0 - ops[0].life == 6
+
+
+# --------------------------------------------------------------------------- #
+# 8. Ground Seal / Dennick: las cartas en cementerios no pueden ser objetivo (caminos genéricos)
+# --------------------------------------------------------------------------- #
+
+def _gd_returns(seal):
+    g, me, ops = new_game()
+    if seal:
+        put(g, real(seal), me)
+    bd = bear("Dead")
+    me.graveyard.append(bd)
+    put(g, real("Gravedigger"), me)                 # "return TARGET creature card": dirigido
+    return bd in me.hand
+
+
+def test_ground_seal_blocks_targeted_gy_etb():
+    assert _gd_returns(None)
+    assert not _gd_returns("Ground Seal")
+    assert not _gd_returns("Dennick, Pious Apprentice")
+
+
+def test_ground_seal_blocks_gy_target_spell_and_ability():
+    g, me, ops = new_game()
+    bd = bear("Dead")
+    me.graveyard.append(bd)
+    rd = real("Raise Dead")
+    me.hand.append(rd)
+    give_lands(g, me, 2, (B,))
+    seal = put(g, real("Ground Seal"), me)
+    assert not g.cast(me, rd, targets=[bd])         # sin objetivos legales: no se lanza
+    oo = put(g, real("Scavenging Ooze"), me)
+    oo.summoning_sick = False
+    assert not g.activate_ability(oo, 0, targets=[bd])
+    g.to_graveyard(seal, "test")                    # sin Ground Seal vuelve a poder
+    run(g)
+    assert g.cast(me, rd, targets=[bd])
+    run(g)
+    assert bd in me.hand
+
+
+def test_ground_seal_allows_untargeted_gy_effects():
+    g, me, ops = new_game()
+    put(g, real("Ground Seal"), me)
+    bd = bear("Dead")
+    me.graveyard.append(bd)
+    eff = cardsdb._effect_any("Return a creature card from your graveyard to your hand.")
+    eff(g, me)
+    run(g)
+    assert bd in me.hand                            # no dirigido: sí funciona
