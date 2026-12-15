@@ -774,9 +774,12 @@ class _GYList(list):
         o = self.owner
         if o is not None and cs:
             o.__dict__.setdefault("_gy_left_pending", []).extend(c for c in cs if hasattr(c, "types"))
+            _g = o.__dict__.get("_game")
             for c in cs:
                 if hasattr(c, "__dict__"):
                     c.__dict__["_just_left_gy"] = True     # "enters from a graveyard" (lo consume la entrada)
+                    if _g is not None and hasattr(c, "is_creature") and c.is_creature():
+                        o.__dict__["_gy_left_cr_turn"] = _g.turn   # "if a creature card left your graveyard this turn"
 
     def remove(self, c):
         if c in self:
@@ -1367,6 +1370,9 @@ class Player:
             perm.tapped = True
             if getattr(perm.card, "sac_on_mana", False):
                 _sac_after.append(perm)
+            _omt = getattr(perm.card, "on_mana_tap", None)    # coste extra de la habilidad de maná
+            if _omt is not None and getattr(perm, "game", None) is not None:
+                _omt(perm.game, perm)
         self._last_plan_colors = [c for _p, c, a in plan for _ in range(max(1, a or 1))]
         _gx = next((getattr(p, "game", None) for p, _c, _a in plan if getattr(p, "game", None) is not None), None)
         if _gx is not None:
@@ -2334,9 +2340,12 @@ class Game:
             prev_fc = getattr(self, "_fx_card", None)
             _src = getattr(obj, "source", None)
             self._fx_card = getattr(_src, "card", _src) if _src is not None else None
+            prev_rk = getattr(self, "_res_kind", None)
+            self._res_kind = (getattr(obj, "kind", None), obj.controller)
             try:
                 obj.resolve(self)
             finally:
+                self._res_kind = prev_rk
                 self._fx_source = prev
                 self._fx_controller = prev_c
                 self._stack_src = prev_ss
@@ -3178,6 +3187,8 @@ class Game:
         ctrl = perm.controller
         if perm not in ctrl.battlefield:
             return False
+        if self.token_trigger_safe(perm):
+            return False
         ctrl.battlefield.remove(perm)
         self.note_departure(perm, "exiled")
         _hold = (getattr(self, "_trigger_source", None) or getattr(self, "_etb_perm", None)
@@ -3222,6 +3233,17 @@ class Game:
         o = next((x for x in self.players if x.name == nm), None)
         return o if o is not None and not o.lost else default
 
+    def token_trigger_safe(self, perm, reason="") -> bool:
+        """The Master, Multiplied: "triggered abilities you control can't cause you to sacrifice or exile
+        creature tokens you control". True si `perm` está protegida del efecto que se resuelve ahora."""
+        if not perm.is_token or not perm.is_creature():
+            return False
+        rk = getattr(self, "_res_kind", None)
+        if not rk or rk[0] != "trigger" or (rk[1] is not None and rk[1] is not perm.controller):
+            return False
+        return any(getattr(x.card, "protect_tokens_from_triggers", False) and not x.abilities_off()
+                   for x in perm.controller.battlefield)
+
     _SAC_REASONS = ("sacrif", "bargain", "casualty", "aniquilador", "exploit", "emerge",
                     "blitz", "fin de turno", "mantenimiento impago", "sin tierra requerida",
                     "devour", "fling")
@@ -3234,6 +3256,9 @@ class Game:
             return
         if any(k in (reason or "").lower() for k in self._SAC_REASONS) and self._unsacrificable(perm):
             self.log(f"{perm.name} no puede ser sacrificada (Assault Suit)")
+            return
+        if (any(k in (reason or "").lower() for k in self._SAC_REASONS) or "encore" in (reason or "").lower()) \
+                and self.token_trigger_safe(perm):
             return
         ctrl.battlefield.remove(perm)
         if not perm.is_token:
@@ -3610,6 +3635,15 @@ class Game:
             return                    # "prevent all damage that would be dealt by enchanted creature"
         if not no_prev and combat and isinstance(target, Permanent) and target.aura_flag("aura_no_combat_dmg_out"):
             return
+        # Undead Alchemist: "if a Zombie you control would deal combat damage to a player, instead that player
+        # mills that many cards"
+        if combat and src_perm and isinstance(target, Player) and any(
+                getattr(x.card, "combat_dmg_mill", None) is not None and not x.abilities_off()
+                and x.card.combat_dmg_mill(source) for x in source.controller.battlefield):
+            import cards as _cards
+            self.log(f"{source.name}: en vez de daño, {target.name} muele {amount}")
+            _cards.mill(self, target, amount)
+            return
         # Szadek: "if ~ would deal combat damage to a player, instead put that many +1/+1 counters on ~
         # and that player mills that many cards"
         if combat and src_perm and isinstance(target, Player) and getattr(source.card, "szadek", False) \
@@ -3945,6 +3979,11 @@ class Game:
     def sba(self):
         self._flush_gy_left()
         self._assign_sectors()
+        for _pl in self.players:              # "you may cast this card from exile" (Squee): jugable desde el exilio
+            for _c in [c for c in _pl.exile if getattr(c, "self_exile_cast", False)]:
+                _pl.exile.remove(_c)
+                _c._play_cost = _c.cost
+                _pl.exile_play.append(_c)
         if getattr(self, "_any_sba_sync", False):
             # efectos continuos que dan habilidades ("has all activated abilities of …"): cada fuente
             # con `card.sba_sync(game, perm)` sincroniza lo que otorga
@@ -3996,11 +4035,13 @@ class Game:
                     p.lost = True
                     changed = True
                     self.log(f"{p.name} pierde (vida {p.life}, veneno {p.poison})")
+                    self.emit("player_lost", loser=p)        # "whenever an opponent loses the game"
                     continue
                 if any(v >= 21 for v in p.cmdr_damage.values()):
                     p.lost = True
                     changed = True
                     self.log(f"{p.name} pierde por dano de comandante")
+                    self.emit("player_lost", loser=p)
             # comandante en un cementerio o exilio (de cualquiera: lo pudo robar otro)
             # o fuera de toda zona (efectos que exilian y no lo ubican): vuelve a la
             # zona de mando de su dueño. Antes un "exiliá todas las criaturas" o un
@@ -4143,8 +4184,10 @@ class Game:
                 by_name = {}
                 if any(getattr(x.card, "no_legend_rule", False) and not x.abilities_off() for x in p.battlefield):
                     continue                     # "the legend rule doesn't apply to permanents you control"
+                _lx = [x for x in p.battlefield if getattr(x.card, "legend_exempt", None) is not None
+                       and not x.abilities_off()]
                 for perm in list(p.battlefield):
-                    if perm.card.is_legendary():
+                    if perm.card.is_legendary() and not any(x.card.legend_exempt(perm) for x in _lx):
                         by_name.setdefault(perm.name, []).append(perm)
                 for _name, dupes in by_name.items():
                     if len(dupes) < 2:
@@ -4471,6 +4514,10 @@ class Game:
                 self.log(f"{player.name} paga squad {_nq} vez(ces) exiliando del cementerio")
         for _attr in ("offspring_cost", "squad_cost"):
             oc = getattr(card, _attr, None)
+            if oc is None and _attr == "offspring_cost" and card.is_creature():
+                oc = next((pm.card.grant_offspring for pm in player.battlefield     # Zinnia: "creature spells you
+                           if getattr(pm.card, "grant_offspring", None) is not None  # cast gain offspring {2}"
+                           and not pm.abilities_off()), None)
             if oc is None or pay_cost is None:
                 continue
             reps_ = 1 if _attr == "offspring_cost" else 3
@@ -5277,10 +5324,13 @@ class Game:
                 if not top.controller.lost:
                     prev_c = self._fx_controller
                     self._fx_controller = top.controller
+                    prev_rk = getattr(self, "_res_kind", None)
+                    self._res_kind = (getattr(top, "kind", None), top.controller)
                     try:
                         top.resolve(self)
                     finally:
                         self._fx_controller = prev_c
+                        self._res_kind = prev_rk
                 self.sba()
         finally:
             self._in_priority = False
@@ -6100,6 +6150,8 @@ class Game:
             p.hand.remove(pick)
             self.log(f"{p.name} descarta {pick.name} ({m})")
             self.discard_card(p, pick)
+        if gp.get("alt_haste"):
+            return self.cast_alt_haste(p, card, gp["alt_haste"])     # "cast this card from your graveyard using blitz"
         if gp.get("grant"):
             return self._play_gy_granted(p, card, gp, cost, targets, chosen_modes, _discard_for_play)
         if m == "aftermath":
@@ -6127,6 +6179,7 @@ class Game:
             if len(others) < need:
                 return False
             card._escaping = True
+            card._escape_exiled = list(others[:need])     # "cards exiled with this creature" (Skyway Robber)
             for x in others[:need]:
                 p.graveyard.remove(x)
                 p.exile.append(x)
@@ -6612,10 +6665,17 @@ class Game:
         (Ninjutsu es aparte: Game.ninjutsu, después de declarar bloqueos.)"""
         attr = {"dash": "dash_cost", "blitz": "blitz_cost"}.get(mode)
         cost = getattr(card, attr, None) if attr else None
-        if cost is None or card not in p.hand or not p.can_pay(cost):
+        _zone = p.hand if card in p.hand else (p.graveyard if mode == "blitz" and getattr(card, "blitz_from_gy", False)
+                                              and card in p.graveyard else None)
+        if cost is None or _zone is None or not p.can_pay(cost):
+            return False
+        _bd = getattr(card, "blitz_discard", 0) if mode == "blitz" else 0   # "Blitz—{2}{R}{R}, Discard a card"
+        if _bd and sum(1 for c in p.hand if c is not card) < _bd:
             return False
         p.pay(cost)
-        p.hand.remove(card)
+        _zone.remove(card)
+        if _bd:
+            self._pay_discard(p, _bd)
         self.log(f"{p.name} lanza {card.name} por {mode}")
         perm = self.move_to_battlefield(card, p)
         if perm is None:
@@ -8473,7 +8533,9 @@ class Game:
                 if a in b.blocking:
                     b.blocking.remove(a)
             a.blocked_by = []
-            if getattr(a, "_myriad", False) and a in a.controller.battlefield:
+            if getattr(a, "_myriad", False) and a in a.controller.battlefield and not any(
+                    getattr(x.card, "protect_tokens_from_triggers", False) and not x.abilities_off()
+                    for x in a.controller.battlefield):
                 a.controller.battlefield.remove(a)     # myriad: exiliar al fin del combate
                 self.log(f"Miríada: la copia de {a.name} se exilia")
         self._combat_on = False
@@ -8884,7 +8946,12 @@ class Game:
         dl = getattr(self, "delayed_end", None)
         while dl:
             fn = dl.pop(0)
-            self._run_fx("delayed end step", lambda _f=fn: _f(self))
+            _prk = getattr(self, "_res_kind", None)
+            self._res_kind = ("trigger", None)          # disparo retrasado
+            try:
+                self._run_fx("delayed end step", lambda _f=fn: _f(self))
+            finally:
+                self._res_kind = _prk
             self.resolve_stack()
         # Blitz: se sacrifican al fin del turno (y su muerte roba una carta).
         bsac = getattr(self, "blitz_sac", None)

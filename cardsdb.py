@@ -9730,7 +9730,11 @@ def _bounce_pm(game, pm, why="vuelve a la mano"):
     if not pm.is_token:
         real = getattr(pm.card, "_real", None) or pm.card
         owner = game.commander_owner(real)
-        (owner.command if owner else pl.hand).append(real)
+        if owner is None and pm.__dict__.get("_leave_exile"):
+            (game.owner_of(real, pl) if hasattr(game, "owner_of") else pl).exile.append(real)   # "… exile it instead"
+            game.log(f"{pm.name} se exilia en vez de volver a la mano")
+            return True
+        (owner.command if owner else (game.owner_of(real, pl) if hasattr(game, "owner_of") else pl).hand).append(real)
     game.log(f"{pm.name} {why}")
     return True
 
