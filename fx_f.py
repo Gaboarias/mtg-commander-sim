@@ -4973,7 +4973,7 @@ def _within_range(card, data, text, m):
 
 @line("each red or green instant or sorcery spell you cast has conspire.")
 def _wort(card, data, text, m):
-    card.grant_conspire = (lambda c: bool({"instant", "sorcery"} & c.types) and bool(_card_colors(c) & {"R", "G"}))
+    card.grant_conspire = (lambda g, p, c: bool({"instant", "sorcery"} & c.types) and bool(_card_colors(c) & {"R", "G"}))
 
 
 @line("at the beginning of each end step, each opponent loses life equal to the life they lost this turn.")

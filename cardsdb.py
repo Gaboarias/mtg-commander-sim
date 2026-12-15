@@ -5574,6 +5574,9 @@ def _wire_aura(card, oracle):
                 (k in pm.card.types) or (k == "clue" and pm.has_subtype("Clue")) for k in _kd if k != "creature")
                 and (not _bad or game.can_target(ctrl, pm))]
             pool = (pool if "creature" in _kd else []) + extra
+        _fh = perm.__dict__.pop("_force_host", None)     # "put onto the battlefield attached to <X>"
+        if _fh is not None and _fh in _fh.controller.battlefield:
+            pool = [_fh]
         if not pool:
             if _then is not None:
                 _then()
@@ -9108,7 +9111,10 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
             if choice == 0:                       # dejar arriba
                 kept.append(c)
             elif _gy:                             # surveil -> cementerio
+                c._surveil_turn, c._surveil_by = game.turn, ctrl.name
+                c._from_lib_turn = game.turn
                 who.graveyard.append(c)
+                game.emit("to_graveyard", player=who, card=c)
             else:                                 # scry/fateseal -> fondo
                 who.library.insert(0, c)
             st["i"] += 1
@@ -9145,7 +9151,13 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
             lands = sum(1 for pm in ctrl.battlefield if pm.card.is_land())
             for c in looked:
                 if c.is_land() and lands >= 5:
-                    ctrl.graveyard.append(c) if _gy else ctrl.library.insert(0, c)
+                    if _gy:
+                        c._surveil_turn, c._surveil_by = game.turn, ctrl.name
+                        c._from_lib_turn = game.turn
+                        ctrl.graveyard.append(c)
+                        game.emit("to_graveyard", player=ctrl, card=c)
+                    else:
+                        ctrl.library.insert(0, c)
                 else:
                     kept.append(c)
             finish()
@@ -9745,7 +9757,11 @@ def _bounce_pm(game, pm, why="vuelve a la mano"):
     if not pm.is_token:
         real = getattr(pm.card, "_real", None) or pm.card
         owner = game.commander_owner(real)
-        (owner.command if owner else pl.hand).append(real)
+        if owner is None and pm.__dict__.get("_leave_exile"):
+            (game.owner_of(real, pl) if hasattr(game, "owner_of") else pl).exile.append(real)   # "… exile it instead"
+            game.log(f"{pm.name} se exilia en vez de volver a la mano")
+            return True
+        (owner.command if owner else (game.owner_of(real, pl) if hasattr(game, "owner_of") else pl).hand).append(real)
     game.log(f"{pm.name} {why}")
     return True
 

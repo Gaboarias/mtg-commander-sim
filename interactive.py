@@ -989,7 +989,18 @@ class InteractiveGame:
             return self.state()
         if zone == "suspend":     # suspender una carta de la mano
             if i is not None and 0 <= i < len(p.hand):
-                self.g.suspend_card(p, p.hand[i])
+                _sus = getattr(p.hand[i], "suspend", None) or {}
+                if _sus.get("x"):            # "Suspend X": el humano elige X (>= 1)
+                    _c = p.hand[i]
+                    _maxx = min(20, max(0, p.available_mana() - (_sus["cost"].cmc if _sus.get("cost") else 0)))
+                    self.g.pending_choice = {
+                        "kind": "x", "prompt": f"Elegí X para suspender {_c.name} (1 a {_maxx}).",
+                        "options": [{"i": v, "name": f"X = {v}"} for v in range(1, _maxx + 1)],
+                        "allow_none": True,
+                        "_apply": lambda idx, _cc=_c: (self.g.suspend_card(p, _cc, x=idx)
+                                                       if idx is not None else None)}
+                else:
+                    self.g.suspend_card(p, p.hand[i])
             return self.state()
         if zone == "companion":
             self.g.companion_to_hand(p)
@@ -1426,6 +1437,23 @@ class InteractiveGame:
         if not self._my_turn():
             return self.state()
         pm = self._find_perm(uid)
+        _la = pm.loyalty_abils()[0] if pm is not None and pm.is_planeswalker() else ()
+        if pm is not None and 0 <= int(index) < len(_la) and getattr(_la[int(index)][0], "is_x", False):
+            loy = pm.counters.get("loyalty", 0)        # "−X": el humano elige X
+
+            def _apply(idx, _pm=pm, _i=int(index)):
+                if idx is None:
+                    return
+                self._snapshot()
+                self.g.activate_loyalty(_pm, _i, x=idx)
+                self.g.sba()
+                if len(self.g.alive()) <= 1:
+                    self._finish()
+            self.g.pending_choice = {
+                "kind": "x", "prompt": f"Elegí X para −X de {pm.name} (0 a {loy}).",
+                "options": [{"i": v, "name": f"X = {v}"} for v in range(loy + 1)],
+                "allow_none": True, "_apply": _apply}
+            return self.state()
         if pm is not None:
             self._snapshot()
             self.g.activate_loyalty(pm, int(index))
@@ -1527,6 +1555,9 @@ class InteractiveGame:
                            (not c.is_land() and (pc is None or p.can_pay(pc)))
                 if getattr(c, "_plot_turn", None) == self.g.turn:
                     playable = False         # plot: en un turno posterior
+                _epc = getattr(c, "_ep_cond", None)
+                if playable and _epc is not None and not _epc(self.g, p, c):
+                    playable = False         # permiso condicionado ("during your turn, if …")
                 exile_play.append({"i": i, "name": c.name,
                                    "cost": _cost_str_cost(pc) if pc else "0",
                                    "is_land": c.is_land(), "playable": playable})
@@ -1541,7 +1572,8 @@ class InteractiveGame:
                     gy_abilities.append({"i": i, "index": j, "name": c.name,
                                          "label": ab.get("label", "Habilidad"),
                                          "cost": _cost_str_cost(cost) if cost else "0",
-                                         "playable": cost is None or p.can_pay(cost)})
+                                         "playable": (cost is None or p.can_pay(cost)) and (
+                                             ab.get("can") is None or ab["can"](self.g, p, c))})
             for i, c in enumerate(p.graveyard):   # jugables desde el cementerio
                 gp = self.g.gy_play_of(p, c)
                 if not gp:
@@ -1576,9 +1608,10 @@ class InteractiveGame:
                     casts.append(entry)
                 # Suspend: opción extra para suspender (se lanza gratis en N turnos).
                 sus = getattr(c, "suspend", None)
-                if sus and p.can_pay(sus["cost"]):
+                if sus and p.can_pay(Cost(sus["cost"].generic + (1 if sus.get("x") else 0), sus["cost"].pips)
+                                     if sus.get("x") and sus.get("cost") is not None else sus["cost"]):
                     casts.append({
-                        "i": i, "name": f"{c.name} (suspend {sus['n']})", "zone": "suspend",
+                        "i": i, "name": f"{c.name} (suspend {'X' if sus.get('x') else sus['n']})", "zone": "suspend",
                         "cost": _cost_str_cost(sus["cost"]), "target_spec": None,
                         "target_count": 1, "targets": [], "modes": [], "mode_pick": 1})
                 # Evoke: opción extra para lanzar por evoke (ETB + sacrificio).
@@ -1748,7 +1781,7 @@ class InteractiveGame:
                     activatables.append({
                         "uid": pm.uid, "name": pm.name,
                         "loyalty": pm.counters.get("loyalty", 0),
-                        "abilities": [{"i": i, "cost": cost,
+                        "abilities": [{"i": i, "cost": "-X" if getattr(cost, "is_x", False) else cost,
                                        "text": texts[i] if i < len(texts) else ""}
                                       for i, (cost, _e) in enumerate(_la)],
                     })
@@ -1921,6 +1954,25 @@ class InteractiveGame:
                 "options": [{"i": k, "name": f"{s_.name} — " + ", ".join(
                     f"{v} {kk}" for kk, v in s_.counters.items() if v > 0)} for k, s_ in enumerate(srcs)],
                 "allow_none": True, "_apply": _pick_src,
+            }
+            return self.state()
+        # X que no es maná ("Sacrifice X other creatures"): el humano elige X (1..máximo)
+        if ab.get("x_free") and x is None:
+            maxx = min(20, ab["x_free"](self.g, pm))
+            if maxx < 1:
+                return self.state()
+            _hp = getattr(self.g, "_human_pref", None)
+
+            def _apply_xf(idx, _pm=pm, _i=index, _tg=tgt, _h=_hp):
+                if idx is None:
+                    return
+                self._with_prefs(_h, lambda: self.g.activate_ability(_pm, _i, targets=_tg, x=idx))
+                self.g.sba()
+            self.g.pending_choice = {
+                "kind": "x",
+                "prompt": f"Elegí X para «{ab.get('label', '')}» (1 a {maxx}).",
+                "options": [{"i": v, "name": f"X = {v}"} for v in range(1, maxx + 1)],
+                "allow_none": True, "_apply": _apply_xf,
             }
             return self.state()
         # habilidad con {X}: el humano elige X (0..máximo pagable) antes de activar.

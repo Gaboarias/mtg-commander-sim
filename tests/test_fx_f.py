@@ -2285,7 +2285,7 @@ def test_within_range():
 
 def test_wort_grants_conspire():
     c = real("Wort, the Raidmother")
-    assert c.grant_conspire(build("Bolt", "{R}", "Instant", "Lightning Bolt deals 3 damage to any target."))
+    assert c.grant_conspire(None, None, build("Bolt", "{R}", "Instant", "Lightning Bolt deals 3 damage to any target."))
 
 
 def test_wound_reflection():
