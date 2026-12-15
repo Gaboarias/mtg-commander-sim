@@ -1555,6 +1555,9 @@ def _fragment_effect(seg: str):
         def investigate(game, ctrl, targets, _n=ninv or 1):
             for _ in range(_n):
                 cards.make_resource_token(game, ctrl, "Clue")
+                _iv = getattr(ctrl, "_inv_count", None)
+                ctrl._inv_count = (game.turn, (_iv[1] if _iv and _iv[0] == game.turn else 0) + 1)
+                game.emit("investigated", player=ctrl, nth=ctrl._inv_count[1])   # "whenever you investigate"
             game.log(f"{ctrl.name} investiga: {_n} ficha(s) Pista")
         return investigate, None, 1
     # Bolster N: N contadores +1/+1 en la criatura propia de MENOR resistencia.
