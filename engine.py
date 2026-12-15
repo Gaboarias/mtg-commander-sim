@@ -2271,11 +2271,18 @@ class Game:
         prev_card = getattr(self, "_fx_card", None)
         if src is not None:
             self._fx_card = getattr(src, "card", src)
+        prev_ro = self.__dict__.get("_resolving_obj")
+        if label.startswith(("ETB", "on_death", "on_leave")):
+            # disparo de entrada / muerte / salida resuelto en línea: es su propia habilidad
+            # (sus objetivos se anuncian contra ella, ver announce_target)
+            self._resolving_obj = StackObject(None, (lambda g: None), source=src,
+                                              label=f"trigger:{label}", kind="trigger")
         try:
             return fn()
         finally:
             self._fx_depth -= 1
             self._fx_card = prev_card
+            self._resolving_obj = prev_ro
 
     # -- logging ---------------------------------------------------------- #
     def log(self, msg: str):
@@ -2865,12 +2872,12 @@ class Game:
                 _sow, (lambda g, _cb=_scb, _e=_se, _k=dict(kw): _cb(g, _e, **_k) if _e in g.suspended else None),
                 source=_se["card"], label=f"susp_trigger:{event}:{_se['card'].name}", kind="trigger"))
 
-    def resolve_stack(self):
-        """Vacia la pila en orden LIFO."""
+    def resolve_stack(self, stop=None):
+        """Vacia la pila en orden LIFO (`stop()`: corta antes cuando da True)."""
         if self.__dict__.get("_exile_pend"):
             self._flush_exiled()             # exilios hechos fuera de la pila (costes, efectos directos)
         guard = 0
-        while self.stack:
+        while self.stack and not (stop is not None and stop()):
             guard += 1
             if guard > 5000:            # cortafuegos anti-bucle (nunca en juego normal)
                 self.log("aviso: se cortó el vaciado de la pila (límite de seguridad)")
@@ -2891,10 +2898,13 @@ class Game:
             self._fx_card = getattr(_src, "card", _src) if _src is not None else None
             prev_rk = getattr(self, "_res_kind", None)
             self._res_kind = (getattr(obj, "kind", None), obj.controller)
+            prev_ro = self.__dict__.get("_resolving_obj")
+            self._resolving_obj = obj
             try:
                 obj.resolve(self)
             finally:
                 self._res_kind = prev_rk
+                self._resolving_obj = prev_ro
                 self._fx_source = prev
                 self._fx_controller = prev_c
                 self._stack_src = prev_ss
@@ -6519,6 +6529,38 @@ class Game:
             if getattr(perm, "_abil_used", None) is None:
                 perm._abil_used = {}
             perm._abil_used[index] = True if ab.get("once") else self.turn
+
+    def announce_target(self, ctrl, t) -> bool:
+        """Una habilidad DISPARADA elige su objetivo al resolverse (los efectos eligen recién
+        ahí): se anuncia como si se hubiera elegido al ponerla en la pila. Se emiten los
+        eventos de "becomes the target" (opp_targets, valiant, crimen…) con la habilidad en
+        la pila, y lo que eso dispara se resuelve antes que ella (Frost Titan, Diffusion
+        Sliver…). Devuelve False si la habilidad quedó contrarrestada: el efecto no se aplica.
+        Disparos en línea (entrar / morir / dejar el campo, `_run_fx`) son su propia habilidad."""
+        if not isinstance(t, (Player, Permanent)) or self.__dict__.get("_announce_off"):
+            return True
+        obj = self.__dict__.get("_resolving_obj")
+        if obj is None or getattr(obj, "kind", None) != "trigger":
+            return True                      # hechizos / activadas: anunciados al apilarse
+        if obj.controller is None:
+            obj.controller = ctrl            # disparo en línea: lo controla quien elige
+        if obj.__dict__.get("_ann_countered"):
+            return False
+        ann = obj.__dict__.setdefault("_announced", set())
+        if id(t) in ann:
+            return True
+        ann.add(id(t))
+        self.stack.append(obj)
+        try:
+            self._targeted_triggers(ctrl, [t], spell=False)
+            self.resolve_stack(stop=lambda: obj not in self.stack or self.stack[-1] is obj)
+        finally:
+            ok = obj in self.stack
+            if ok:
+                self.stack.remove(obj)
+        if not ok:
+            obj._ann_countered = True
+        return ok
 
     def _targeted_triggers(self, caster, targets, spell=True):
         """Heroic ('whenever you cast a spell that targets ~') y valiant ('becomes

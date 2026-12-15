@@ -1446,7 +1446,7 @@ def _breath_fury(card, data, text, m):
             g.log(f"{aura.name}: se enderezan tus criaturas y hay una fase de combate adicional")
         if not _live(aura):
             return
-        _cdb()._choose_tgt(g, ctrl, cands, f"{aura.name}: ¿a qué criatura la anexás?", _att)
+        _cdb()._choose_tgt(g, ctrl, cands, f"{aura.name}: ¿a qué criatura la anexás?", _att, announce=False)
     card.host_cdmg = True
     _add_trig(card, "combat_damage_to_player", _cd)
 
@@ -3284,7 +3284,7 @@ def _gift_doom_attach(card, data, text, m):
         def _att(c):
             pm.enchanting = c
             g.log(f"{pm.name} se anexa a {c.name}")
-        _cdb()._choose_tgt(g, p, cands, f"{pm.name}: ¿a qué criatura se anexa?", _att, allow_none=True)
+        _cdb()._choose_tgt(g, p, cands, f"{pm.name}: ¿a qué criatura se anexa?", _att, allow_none=True, announce=False)
     prev = getattr(card, "on_turn_face_up", None)
     card.on_turn_face_up = _up if prev is None else (lambda g, p, pm, _a=prev: (_a(g, p, pm), _up(g, p, pm)))
 

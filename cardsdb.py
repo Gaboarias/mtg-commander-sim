@@ -5552,7 +5552,8 @@ def _wire_aura(card, oracle):
                         _then()
                 if ctrl is getattr(game, "interactive_human", None) and len(free) > 1:
                     perm._awaiting_host = True
-                _choose_tgt(game, ctrl, free, f"{perm.name}: elegí a qué tierra anexarla", _lh)
+                _choose_tgt(game, ctrl, free, f"{perm.name}: elegí a qué tierra anexarla", _lh,
+                            announce=False)    # anexar un Aura al entrar no apunta
                 return
             if _then is not None:
                 _then()
@@ -5616,7 +5617,8 @@ def _wire_aura(card, oracle):
         if ctrl is getattr(game, "interactive_human", None) and len(pool) > 1:
             perm._awaiting_host = True
         _what = "criatura" if not (_kd and set(_kd) - {"creature"}) else "permanente"
-        _choose_tgt(game, ctrl, pool, f"{perm.name}: elegí a qué {_what} anexarla", _host)
+        _choose_tgt(game, ctrl, pool, f"{perm.name}: elegí a qué {_what} anexarla", _host,
+                    announce=False)            # anexar un Aura al entrar no apunta
 
     # el ETB propio del Aura (scry, robar, incubate…) se ejecuta tras anexarse
     _aura_body, _ = _self_etb_body(oracle, card.name)
@@ -6464,6 +6466,39 @@ def _parse_saga(oracle: str):
     return chapters, max(chapters)
 
 
+def _announced(game, ctrl, fn, opp_only=False):
+    """Envuelve la aplicación de un OBJETIVO elegido por un efecto: si lo eligió una habilidad
+    disparada, se anuncia (Game.announce_target) y, si quedó contrarrestada, no se aplica.
+    `opp_only`: elecciones genéricas (pueden no ser objetivos): solo se anuncian las que
+    recaen en un rival o en algo que controla un rival."""
+    _ann = getattr(game, "announce_target", None)
+    if _ann is None or getattr(fn, "_announcing", False):
+        return fn
+
+    def w(x, *a, **k):
+        if opp_only and not _is_opp_thing(game, ctrl, x):
+            return fn(x, *a, **k)
+        if not _ann(ctrl, x):
+            return None
+        return fn(x, *a, **k)
+    w._announcing = True
+    return w
+
+
+def _is_opp_thing(game, ctrl, x):
+    who = x if hasattr(x, "life") and not hasattr(x, "card") else getattr(x, "controller", None)
+    return who is not None and who is not ctrl and who in game.opponents(ctrl)
+
+
+def _announce_pick(game, ctrl, x):
+    """Objetivo ya elegido por un efecto de bot (`max(pool)`): se anuncia; None si la habilidad
+    quedó contrarrestada."""
+    _ann = getattr(game, "announce_target", None)
+    if x is None or _ann is None:
+        return x
+    return x if _ann(ctrl, x) else None
+
+
 def _human_target_choice(game, ctrl, kind, prompt, options, apply_one,
                          allow_none=False, on_none=None):
     """Elección de objetivo genérica para efectos (p. ej. ETB dirigidos).
@@ -6471,6 +6506,8 @@ def _human_target_choice(game, ctrl, kind, prompt, options, apply_one,
     (mismo modal que scry/revelar); los bots aplican al primero (auto)."""
     if not options:
         return
+    if kind in ("etb_target", "player_target"):
+        apply_one = _announced(game, ctrl, apply_one, opp_only=True)
     if ctrl is getattr(game, "interactive_human", None):
         objs = [o for _lbl, o in options]
 
@@ -6498,6 +6535,7 @@ def _pick_opponent(game, ctrl, apply_one):
     opps = game.opponents(ctrl)
     if not opps:
         return
+    apply_one = _announced(game, ctrl, apply_one)
     if len(opps) == 1:
         apply_one(opps[0])
         return
@@ -6673,6 +6711,7 @@ def _pick_player(game, ctrl, fn, include_self=True, bot=None, prompt="Elegí a q
         cands.append(ctrl)
     if not cands:
         return
+    fn = _announced(game, ctrl, fn)
     if ctrl is getattr(game, "interactive_human", None) and len(cands) > 1:
         opts = [(f"{o.name} ({o.life} de vida, {len(o.library)} en biblioteca, {len(o.graveyard)} en cementerio)"
                  if o is not ctrl else f"Vos ({o.life} de vida)", o) for o in cands]
@@ -6736,10 +6775,24 @@ def _tgt_label(game, pm):
     return f"{pm.name}{pt} · {who}"
 
 
-def _choose_tgt(game, ctrl, cands, prompt, fn, a=(), allow_none=False):
+def _choose_tgt(game, ctrl, cands, prompt, fn, a=(), allow_none=False, announce=True):
     """Objetivo de un efecto: usa el ya elegido (si vino en `a`), si no el HUMANO elige
     por modal y el bot toma el primero de `cands` (llegan ordenados por preferencia).
-    `allow_none`: "you may" / "up to one" -> el humano puede no elegir ninguno."""
+    `allow_none`: "you may" / "up to one" -> el humano puede no elegir ninguno.
+    `announce=False`: elección que NO apunta (un Aura que entra sin lanzarse, "attach")."""
+    if announce:
+        fn = _announced(game, ctrl, fn)
+    else:
+        _f0 = fn
+
+        def fn(x, _f=_f0):
+            prev = game.__dict__.get("_announce_off")
+            game._announce_off = True
+            try:
+                return _f(x)
+            finally:
+                game._announce_off = prev
+        fn._announcing = True
     tg = [x for x in (a or ()) if x in cands]
     if tg:
         fn(tg[0])
@@ -6759,6 +6812,7 @@ def _choose_tgt(game, ctrl, cands, prompt, fn, a=(), allow_none=False):
 
 def _choose_tgts(game, ctrl, cands, n, prompt, fn, a=(), allow_none=True):
     """Hasta `n` objetivos distintos (de a uno). Bot: los primeros `n` de `cands`."""
+    fn = _announced(game, ctrl, fn)
     tg = [x for x in (a or ()) if x in cands]
     if tg:
         for x in tg[:n]:
@@ -6951,6 +7005,8 @@ def _pw_pick(game, ctrl, kind, prompt, pool, apply_one, key, allow_none=False):
     pool = list(pool)
     if not pool:
         return
+    if kind in ("etb_target", "player_target"):
+        apply_one = _announced(game, ctrl, apply_one)
     if ctrl is getattr(game, "interactive_human", None):
         opts = [((f"{getattr(x, 'name', '?')}" + (f" {x.power}/{x.toughness}" if hasattr(x, "is_creature")
                   and x.is_creature() else "") + (f" ({x.controller.name})" if hasattr(x, "controller")
@@ -7592,7 +7648,7 @@ def _opp_creatures(game, ctrl, pred=None):
 def _opp_best_creature(game, ctrl, pred=None):
     pool = [pm for o in game.opponents(ctrl) for pm in o.battlefield
             if pm.is_creature() and game.can_target(ctrl, pm) and (pred is None or pred(pm))]
-    return max(pool, key=_pw_val) if pool else None
+    return _announce_pick(game, ctrl, max(pool, key=_pw_val)) if pool else None
 
 
 SECTOR_NAMES = ("α (alfa)", "β (beta)", "γ (gamma)")
@@ -10783,7 +10839,7 @@ def _atomic_effect(text):
 
     def _opp_best(game, ctrl, pred=lambda pm: True, key=lambda pm: (pm.power, _cmc_of(pm))):
         pool = [pm for o in game.opponents(ctrl) for pm in o.battlefield if pred(pm) and game.can_target(ctrl, pm)]
-        return max(pool, key=key) if pool else None
+        return _announce_pick(game, ctrl, max(pool, key=key)) if pool else None
 
     m = re.fullmatch(r"put (a|an|one|two|three|\w+) (\+1/\+1|-1/-1|[a-z]+) counters? on (?:that creature|that permanent)", t)
     if m and (n := _count_word(m.group(1))):

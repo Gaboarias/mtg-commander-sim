@@ -256,3 +256,75 @@ def test_rest_in_peace_discard_counts_as_from_hand():
     g.discard_card(me, c)
     run(g)
     assert c in me.exile and hero.counters.get("+1/+1", 0) == 1
+
+
+# --------------------------------------------------------------------------- #
+# 6. Las habilidades disparadas anuncian sus objetivos (Frost Titan, Mariner, Sliver, Parnesse)
+# --------------------------------------------------------------------------- #
+
+def test_frost_titan_taxes_opponent_etb_trigger():
+    g, me, ops = new_game()
+    ft = put(g, real("Frost Titan"), me)
+    put(g, real("Flametongue Kavu"), ops[0])       # sin maná: no paga {2}
+    assert ft.damage == 0
+    g2, me2, ops2 = new_game()
+    ft2 = put(g2, real("Frost Titan"), me2)
+    give_lands(g2, ops2[0], 2)
+    put(g2, real("Flametongue Kavu"), ops2[0])     # paga {2}: el daño se hace
+    assert ft2.damage == 4
+    assert sum(1 for pm in ops2[0].battlefield if pm.tapped and pm.card.is_land()) == 2
+
+
+def test_unsettled_mariner_counters_death_trigger_targeting_me():
+    g, me, ops = new_game()
+    put(g, real("Unsettled Mariner"), me)
+    ga = put(g, real("Goblin Arsonist"), ops[0])
+    l0 = me.life
+    g.to_graveyard(ga, "test")
+    run(g)
+    assert me.life == l0                            # el disparo se contrarrestó (no pagó {1})
+
+
+def test_parnesse_life_tax_on_trigger():
+    g, me, ops = new_game()
+    put(g, real("Parnesse, the Subtle Brush"), me)
+    ga = put(g, real("Goblin Arsonist"), ops[0])
+    l0, o0 = me.life, ops[0].life
+    g.to_graveyard(ga, "test")
+    run(g)
+    assert ops[0].life == o0 - 4 and me.life == l0 - 1   # pagó 4 de vida: el daño se hace
+
+
+def test_diffusion_sliver_protects_slivers_from_etb_trigger():
+    g, me, ops = new_game()
+    ds = put(g, real("Diffusion Sliver"), me)
+    put(g, real("Frost Titan"), ops[0])             # "tap target permanent" del rival, sin {2}
+    assert not ds.tapped
+    g2, me2, ops2 = new_game()
+    ds2 = put(g2, real("Diffusion Sliver"), me2)
+    give_lands(g2, ops2[0], 2)
+    put(g2, real("Frost Titan"), ops2[0])           # paga {2}: se gira
+    assert ds2.tapped
+
+
+def test_frost_titan_attack_trigger_is_announced_on_stack():
+    g, me, ops = new_game()
+    ds = put(g, real("Diffusion Sliver"), me)
+    oft = put(g, real("Frost Titan"), ops[0])
+    ds.tapped = False
+    cb = oft.card.triggers["attacks"]
+    g.stack.append(__import__("engine").StackObject(
+        ops[0], (lambda gg: gg._run_trigger(cb, oft, {})), source=oft,
+        label="trigger:attacks:Frost Titan", kind="trigger", perm=oft))
+    run(g)
+    assert not ds.tapped                            # disparo de ataque contrarrestado
+
+
+def test_own_trigger_not_taxed_by_own_ward_like():
+    g, me, ops = new_game()
+    put(g, real("Unsettled Mariner"), me)
+    ga = put(g, real("Goblin Arsonist"), me)
+    o0 = ops[0].life
+    g.to_graveyard(ga, "test")
+    run(g)
+    assert ops[0].life == o0 - 1

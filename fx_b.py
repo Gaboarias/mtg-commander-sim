@@ -151,6 +151,8 @@ def _pick(game, ctrl, prompt, options, fn, allow_none=False, on_none=None, auto=
         if on_none is not None:
             on_none()
         return
+    if kind in ("etb_target", "player_target"):
+        fn = _cdb()._announced(game, ctrl, fn, opp_only=True)   # disparos: anuncian su objetivo
     if _human(game, ctrl):
         cdb = _cdb()
         cdb._route_choice(game, ctrl, lambda: cdb._human_target_choice(

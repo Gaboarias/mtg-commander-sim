@@ -163,6 +163,8 @@ def _choose(game, ctrl, prompt, options, apply_one, allow_none=False, on_none=No
         if on_none is not None:
             on_none()
         return
+    if kind in ("etb_target", "player_target"):
+        apply_one = cdb._announced(game, ctrl, apply_one, opp_only=True)   # disparos: anuncian su objetivo
     if _human(game, ctrl):
         cdb._route_choice(game, ctrl, lambda: cdb._human_target_choice(
             game, ctrl, kind, prompt, options, apply_one, allow_none=allow_none, on_none=on_none),
@@ -595,6 +597,7 @@ def _pick_opp(game, ctrl, fn, bot=None):
     opps = [o for o in game.opponents(ctrl) if not o.lost and not o.has_hexproof()]
     if not opps:
         return
+    fn = cdb._announced(game, ctrl, fn)
     if len(opps) == 1:
         fn(opps[0])
         return

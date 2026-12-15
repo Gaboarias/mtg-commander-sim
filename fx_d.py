@@ -106,6 +106,7 @@ def _choose(game, ctrl, pool, prompt, fn, key=_pval, allow_none=False):
     pool = [x for x in pool if x is not None]
     if not pool:
         return
+    fn = _cd()._announced(game, ctrl, fn, opp_only=True)   # disparos: anuncian su objetivo
     if _hu(game, ctrl):
         C = _cd()
         C._route_choice(game, ctrl, lambda: C._human_target_choice(
