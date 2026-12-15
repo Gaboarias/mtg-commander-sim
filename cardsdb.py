@@ -8629,6 +8629,7 @@ def _pw_named_table():
         owner = tg.controller
         ctrl.battlefield.remove(tg)
         owner.exile.append(card)
+        game.note_perm_exiled(tg, by=ctrl)
         game.log(f"{ctrl.name} exilia {card.name}: vuelve al final del turno")
 
         def back(g, **k):
@@ -10063,8 +10064,7 @@ def _atomic_effect(text):
                 n = len(pl.graveyard)
                 pl.exile.extend(pl.graveyard)
                 del pl.graveyard[:]
-                if n:
-                    game.emit("cards_exiled", player=pl, count=n)
+                if n:                            # 'cards_exiled': lo emite el exilio (origen cementerio)
                     game.log(f"{ctrl.name} exilia el cementerio de {pl.name} ({n})")
         return eff_gy_hate
     m = re.fullmatch(r"all ([a-z]+) gain ([a-z ,]+?) until end of turn", t)
@@ -10460,10 +10460,13 @@ def _atomic_effect(text):
                     ids = {id(c) for c in tmp}
                     real = ctrl.library
                     ctrl.library = tmp
+                    tmp = ctrl.library               # la zona envuelve la lista: seguir a la real
                     try:
                         _l(game, ctrl, *a, **kw)
                     finally:
                         ctrl.library = real
+                        for c in zone:               # siguen en su zona (no en la biblioteca)
+                            c.__dict__["_zone"] = z
                     left = {id(c) for c in tmp}
                     gone = ids - left
                     if not gone:
@@ -16197,6 +16200,7 @@ def _generic_amount_single_core(oracle: str):
                 owner.battlefield.remove(victim)
                 if not victim.is_token and game.commander_owner(victim.card) is None:
                     owner.exile.append(victim.card)
+                game.note_perm_exiled(victim, by=ctrl)
                 game.log(f"{ctrl.name} exilia {victim.name} "
                          f"(CMV {_cmv(victim)}) de {owner.name}")
                 game.sba()
@@ -16230,6 +16234,7 @@ def _generic_amount_single_core(oracle: str):
                     owner.battlefield.remove(pm)
                     if not pm.is_token and game.commander_owner(pm.card) is None:
                         owner.exile.append(pm.card)
+                    game.note_perm_exiled(pm, by=ctrl)
                     game.log(f"{ctrl.name} exilia {pm.name}")
                 else:
                     game.destroy(pm, "ETB")
@@ -16283,6 +16288,7 @@ def _generic_amount_single_core(oracle: str):
                     owner.battlefield.remove(pm)
                     if not pm.is_token and game.commander_owner(pm.card) is None:
                         owner.exile.append(pm.card)
+                    game.note_perm_exiled(pm, by=ctrl)
                     game.log(f"{ctrl.name} exilia {pm.name}")
                 else:
                     game.destroy(pm, "ETB")
@@ -17076,7 +17082,6 @@ def _generic_amount_single_core(oracle: str):
             if moved:
                 game.log(f"{ctrl.name} exilia del tope {', '.join(moved)} "
                          f"y puede jugarla(s) este turno")
-                game.emit("cards_exiled", player=ctrl, count=len(moved))  # Laelia, etc.
         return eff
 
     # reanimar al campo desde el cementerio (el TUYO, o CUALQUIERA con "from a
@@ -17468,7 +17473,6 @@ def _wire_b29(card, data, name, types):
                     ctrl.impulse.append(ctrl.library.pop())
             if n:
                 g.log(f"{ctrl.name} exilia {n} carta(s) del tope y puede lanzarlas este turno")
-                g.emit("cards_exiled", player=ctrl, count=n)
         _add_trig("combat_damage_to_player", _dp)
 
     # Selfless Squire / damage-prevented: "whenever damage that would be dealt to you is
@@ -23500,6 +23504,7 @@ def _build_card_from_data_impl(data: dict) -> Card:
                 owner.battlefield.remove(victim)
                 if not victim.is_token and game.commander_owner(victim.card) is None:
                     owner.exile.append(victim.card)
+                game.note_perm_exiled(victim, by=ctrl)
                 perm._skyclave_exiled = (owner, mv)     # recordar para la salida
                 game.log(f"{ctrl.name} exilia {victim.name} (CMV {mv}) de {owner.name}")
                 game.sba()

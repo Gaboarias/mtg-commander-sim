@@ -279,7 +279,6 @@ def _exile_until_nonland(game, p):
     while p.library:
         c = p.library.pop()
         p.exile.append(c)
-        game.emit("cards_exiled", player=p, count=1) if game.listens("cards_exiled") else None
         if not c.is_land():
             game.log(f"{p.name} exilia {c.name} de arriba de su biblioteca")
             return c
@@ -4055,15 +4054,13 @@ def _war_doctor(card, data, text, m):
         if subject is not perm:
             add(game, perm, ("ph", game.turn, getattr(game, "_res_seq", 0)))
 
-    def tr_bf(game, perm, subject=None, **kw):
-        if subject is not perm:
-            add(game, perm, ("ex", game.turn, getattr(game, "_res_seq", 0), subject.uid if subject else 0))
-
-    def tr_other(game, perm, **kw):
-        add(game, perm, ("ex", game.turn, getattr(game, "_res_seq", 0), id(kw.get("cards") or kw.get("card"))))
+    def tr_other(game, perm, cards=None, **kw):
+        # 'any_exiled' = una tanda de cartas exiliadas desde cualquier zona (el motor la emite
+        # para todo camino de exilio; las fichas no son cartas)
+        if any(c is not perm.card and c is not getattr(perm.card, "_real", None) for c in (cards or ())):
+            if _on(perm):
+                game.add_counters(perm, "time", 1)
     _trig(card, "phased_out", tr_phase)
-    _trig(card, "perm_exiled", tr_bf)
-    _trig(card, "hand_exiled", tr_other)
     _trig(card, "any_exiled", tr_other)
 
 
