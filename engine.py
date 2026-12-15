@@ -741,17 +741,26 @@ class _GYList(list):
                 return True
         return False
 
+    def _count_in(self, c):
+        o = self.owner
+        g = o.__dict__.get("_game") if o is not None else None
+        if g is not None and hasattr(c, "types"):
+            n = o.__dict__.get("_gy_in")
+            o.__dict__["_gy_in"] = (g.turn, (n[1] if n and n[0] == g.turn else 0) + 1)   # Fraying Sanity
+
     def append(self, c):
         if self._redir(c):
             self.owner.exile.append(c)
             return
         super().append(c)
+        self._count_in(c)
 
     def insert(self, i, c):
         if self._redir(c):
             self.owner.exile.append(c)
             return
         super().insert(i, c)
+        self._count_in(c)
 
     def extend(self, cs):
         for c in list(cs):
@@ -1428,7 +1437,8 @@ class StackObject:
 class Game:
     SELF_SCOPED = {"upkeep", "end_step", "draw", "landfall", "cast", "begin_combat",
                    "gain_life", "token_created", "cards_exiled", "main2", "scry", "surveil",
-                   "ring_tempts", "you_attack", "main1", "discarded", "crime", "land_from_exile"}
+                   "ring_tempts", "you_attack", "main1", "discarded", "crime", "land_from_exile",
+                   "end_combat"}
     # descripción amigable de cada evento, para el resumen de habilidades
     EVENT_KIND = {
         "etb": "cuando algo entra al campo", "landfall": "al jugar una tierra",
@@ -8010,6 +8020,11 @@ class Game:
             self.table_event("attack", p, None, text=f"ataca con {len(declared)}",
                              attacks=[{"defender": k, "attackers": v} for k, v in _dmap.items()])
         self._combat_on = bool(declared)         # Marisi: "can't cast spells during combat"
+        if declared:
+            # "whenever you attack": se dispara al declarar (resuelve en esta misma ventana, y puede
+            # poner criaturas "tapped and attacking" en el combate)
+            self._last_declared = list(declared)
+            self.emit("you_attack", player=p)
         self._cur_declared = declared            # "tapped and attacking" (Kaalia) se suma acá
         try:
             self.resolve_stack()
@@ -8017,7 +8032,6 @@ class Game:
             self._cur_declared = None
         if declared:
             self._last_declared = list(declared)
-            self.emit("you_attack", player=p)    # "whenever you attack"
             self._curse_attack_triggers(p, declared)
         return declared
 
@@ -8430,6 +8444,14 @@ class Game:
                 a.controller.battlefield.remove(a)     # myriad: exiliar al fin del combate
                 self.log(f"Miríada: la copia de {a.name} se exilia")
         self._combat_on = False
+        # "at end of combat, …": disparos retrasados (decayed, Mirror Match, Phantom Steed) y el
+        # evento "end_combat" (Kytheon) con la lista de atacantes de este combate
+        _eoc = self.__dict__.get("delayed_eoc")
+        while _eoc:
+            _f = _eoc.pop(0)
+            self._run_fx("fin del combate", lambda _ff=_f: _ff(self))
+        if declared:
+            self.emit("end_combat", player=declared[0].controller, attackers=list(declared))
 
     def _resolve_combat(self, p: "Player", attackers: list):
         """Aplica los atacantes declarados (por la política o por un humano):

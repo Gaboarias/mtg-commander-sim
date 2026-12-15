@@ -1044,3 +1044,422 @@ def test_foreboding_steamboat():
     g.destroy(sb)
     run(g)
     assert {"A", "B"} <= {pm.name for pm in ops[0].battlefield}
+
+
+# --------------------------------------------------------------------------- #
+# F (cont.) – K
+# --------------------------------------------------------------------------- #
+
+def test_fraying_sanity():
+    g, me, ops = new_game()
+    fs = put(g, real("Fraying Sanity"), ops[0])
+    fs.enchanting_player = me
+    import cards
+    cards.mill(g, me, 2)
+    g.emit("each_end_step", active=me)
+    run(g)
+    assert len(me.graveyard) == 4
+
+
+def test_genesis_wave():
+    g, me, ops = new_game()
+    me.library += [bear("W1"), sorcery("S1")]
+    g.spell_x = 2
+    real("Genesis Wave").on_cast_resolve(g, me, [])
+    assert any(pm.name == "W1" for pm in me.battlefield) and any(c.name == "S1" for c in me.graveyard)
+
+
+def test_gerrard_returns():
+    g, me, ops = new_game()
+    b = put(g, bear("Died"), me)
+    g.destroy(b)
+    run(g)
+    ge = put(g, real("Gerrard, Weatherlight Hero"), me)
+    g.destroy(ge)
+    run(g)
+    assert any(pm.name == "Died" for pm in me.battlefield) and ge.card in me.exile
+
+
+def test_ghost_of_ramirez():
+    g, me, ops = new_game()
+    gh = put(g, real("Ghost of Ramirez DePietro"), me)
+    me.library.append(bear("Milled"))
+    import cards
+    cards.mill(g, me, 1)
+    g.deal_damage(gh, ops[0], 2, combat=True)
+    run(g)
+    assert any(c.name == "Milled" for c in me.hand)
+
+
+def test_ghouls_night_out_decayed():
+    g, me, ops = new_game()
+    ops[0].graveyard.append(bear("Theirs"))
+    real("Ghouls' Night Out").on_cast_resolve(g, me, [])
+    pm = next(x for x in me.battlefield if x.name == "Theirs")
+    assert pm.has_subtype("Zombie") and pm.cant_block
+    pm.summoning_sick = False
+    g._declare_attackers(me, [(pm, ops[0])])
+    run(g)
+    g._finish_combat([pm])
+    run(g)
+    assert pm not in me.battlefield
+
+
+def test_gisa_and_karador_once_per_turn():
+    for nm, sub in (("Gisa and Geralf", "Zombie"), ("Karador, Ghost Chieftain", "Elf")):
+        g, me, ops = new_game()
+        put(g, real(nm), me)
+        a, b = bear("Z1", subtypes=(sub,)), bear("Z2", subtypes=(sub,))
+        me.graveyard += [a, b]
+        give_lands(g, me, 4)
+        assert g.play_from_graveyard(me, a)
+        run(g)
+        assert any(pm.card is a for pm in me.battlefield) and not g.gy_play_of(me, b)
+
+
+def test_gisela_melds():
+    g, me, ops = new_game()
+    gi = put(g, real("Gisela, the Broken Blade"), me)
+    bru = put(g, real("Bruna, the Fading Light"), me)
+    g.emit("end_step", player=me)
+    run(g)
+    bri = next(pm for pm in me.battlefield if pm.name == "Brisela, Voice of Nightmares")
+    g.destroy(bri)
+    run(g)
+    assert gi.card in me.graveyard and bru.card in me.graveyard
+
+
+def test_glint_raker():
+    g, me, ops = new_game()
+    gr = put(g, real("Glint Raker"), me)
+    me.library += [artifact("Art"), bear("X")]
+    g.deal_damage(gr, ops[0], 2, combat=True)
+    run(g)
+    assert any(c.name == "Art" for c in me.hand) and any(c.name == "X" for c in me.graveyard)
+
+
+def test_glorious_protector():
+    g, me, ops = new_game()
+    b = put(g, bear("Saved"), me)
+    b.damage = 1
+    gp = put(g, real("Glorious Protector"), me)
+    assert b not in me.battlefield
+    g.destroy(gp)
+    run(g)
+    assert any(pm.name == "Saved" for pm in me.battlefield)
+
+
+def test_god_eternal_bontu():
+    g, me, ops = new_game()
+    import cards
+    cards.make_resource_token(g, me, "clue")
+    bo = put(g, real("God-Eternal Bontu"), me)
+    assert len(me.hand) == 1
+    g.destroy(bo)
+    run(g)
+    assert me.library[-3] is bo.card
+
+
+def test_god_pharaohs_gift():
+    g, me, ops = new_game()
+    put(g, real("God-Pharaoh's Gift"), me)
+    me.graveyard.append(bear("Old", p=1, t=1))
+    g.emit("begin_combat", player=me)
+    run(g)
+    t = next(pm for pm in me.battlefield if pm.name == "Old")
+    assert t.is_token and t.power == 4 and t.has("haste")
+
+
+def test_graywaters_fixer_encore():
+    g, me, ops = new_game()
+    put(g, real("Graywater's Fixer"), me)
+    r = bear("Rogue", "2B", 3, 3, subtypes=("Rogue",))
+    me.graveyard.append(r)
+    g.sba()
+    j = next(i for i, ab in enumerate(r.gy_abilities) if ab.get("fxb_share"))
+    give_lands(g, me, 3, (B,))
+    assert g.activate_gy_ability(me, r, j)
+    assert r in me.exile and any(pm.name == "Rogue" and pm.is_token for pm in me.battlefield)
+
+
+def test_gryffs_boon_from_graveyard():
+    g, me, ops = new_game()
+    b = put(g, bear("Host"), me)
+    gb = real("Gryff's Boon")
+    me.graveyard.append(gb)
+    give_lands(g, me, 4, (W,))
+    assert g.activate_gy_ability(me, gb, 0)
+    run(g)
+    pm = next(x for x in me.battlefield if x.card is gb)
+    assert pm.enchanting is b and b.has("flying")
+
+
+def test_guff_rewrites_history():
+    g, me, ops = new_game()
+    put(g, bear("Mine"), me)
+    put(g, bear("Theirs", p=5, t=5), ops[0])
+    me.library.append(bear("NewMine"))
+    ops[0].library.append(bear("NewTheirs"))
+    real("Guff Rewrites History").on_cast_resolve(g, me, [])
+    run(g)
+    assert not any(pm.name == "Theirs" for pm in ops[0].battlefield)
+
+
+def test_haakon():
+    g, me, ops = new_game()
+    hk = real("Haakon, Stromgald Scourge")
+    me.hand.append(hk)
+    give_lands(g, me, 6, (B,))
+    assert not g.cast(me, hk)
+    me.hand.remove(hk)
+    me.graveyard.append(hk)
+    assert g.play_from_graveyard(me, hk)
+    run(g)
+    kn = bear("Knight", "1B", subtypes=("Knight",))
+    me.graveyard.append(kn)
+    assert g.play_from_graveyard(me, kn)
+
+
+def test_halo_forager():
+    g, me, ops = new_game()
+    hits = []
+    ops[0].graveyard.append(sorcery("Theirs", "1R", fn=lambda gg, c, t: hits.append(1)))
+    give_lands(g, me, 5, (U,))
+    put(g, real("Halo Forager"), me)
+    run(g)
+    assert hits and any(c.name == "Theirs" for c in ops[0].exile)
+
+
+def test_hazels_brewmaster_foods_get_abilities():
+    g, me, ops = new_game()
+    ops[0].graveyard.append(build("Pinger", "{1}{R}", "Creature — Shaman", "{T}: This creature deals 1 damage to any "
+                                  "target.", 1, 1))
+    put(g, real("Hazel's Brewmaster"), me)
+    run(g)
+    food = next(pm for pm in me.battlefield if pm.has_subtype("Food"))
+    assert any(ab.get("fxb_share") for ab in food.card.activated_abilities)
+
+
+def test_hazezon():
+    g, me, ops = new_game()
+    put(g, real("Hazezon, Shaper of Sand"), me)
+    d = land("Desert", [R])
+    d.subtypes = {"Desert"}
+    me.graveyard.append(d)
+    assert g.play_from_graveyard(me, d)
+    run(g)
+    assert sum(1 for pm in me.battlefield if pm.name == "Sand Warrior") == 2
+
+
+def test_hedonists_trove():
+    g, me, ops = new_game()
+    ops[0].graveyard += [bear("S1"), bear("S2"), land("Forest", [G], basic=True)]
+    put(g, real("Hedonist's Trove"), me)
+    g.sba()
+    s1 = next(c for c in me.exile_play if c.name == "S1")
+    s2 = next(c for c in me.exile_play if c.name == "S2")
+    give_lands(g, me, 4)
+    assert g.play_from_exile(me, s1)
+    assert not g.play_from_exile(me, s2)
+
+
+def test_helbrute():
+    g, me, ops = new_game()
+    hb = real("Helbrute")
+    me.graveyard += [bear("Fuel"), hb]
+    give_lands(g, me, 5, (R,))
+    for c in me.battlefield:
+        c.card.produces = (lambda perm, pl: {"B": 1, "R": 1})
+    assert g.play_from_graveyard(me, hb)
+    run(g)
+    assert any(c.name == "Fuel" for c in me.exile)
+
+
+def test_hour_of_eternity():
+    g, me, ops = new_game()
+    me.graveyard += [bear("A", p=1, t=1), bear("B", p=1, t=1)]
+    g.spell_x = 2
+    real("Hour of Eternity").on_cast_resolve(g, me, [])
+    toks = [pm for pm in me.battlefield if pm.is_token]
+    assert len(toks) == 2 and all(pm.power == 4 for pm in toks)
+
+
+def test_identity_thief():
+    g, me, ops = new_game()
+    it = put(g, real("Identity Thief"), me)
+    put(g, bear("Big", p=5, t=5), ops[0])
+    it.summoning_sick = False
+    g._declare_attackers(me, [(it, ops[0])])
+    run(g)
+    assert it.name == "Big"
+    for fn in list(g.delayed_end):
+        g.delayed_end.remove(fn)
+        fn(g)
+    assert it.name == "Identity Thief" and any(pm.name == "Big" for pm in ops[0].battlefield)
+
+
+def test_idris():
+    g, me, ops = new_game()
+    put(g, build("Rock", "{3}", "Artifact", "{T}: Draw a card."), me)
+    idr = put(g, real("Idris, Soul of the TARDIS"), me)
+    g.sba()
+    assert idr.power == 6 and any(ab.get("fxb_share") for ab in idr.card.activated_abilities)
+    g.destroy(idr)
+    run(g)
+    assert any(pm.name == "Rock" for pm in me.battlefield)
+
+
+def test_imotekh():
+    g, me, ops = new_game()
+    put(g, real("Imotekh the Stormlord"), me)
+    me.graveyard.append(artifact())
+    me.graveyard.pop()
+    g.sba()
+    run(g)
+    assert sum(1 for pm in me.battlefield if pm.name == "Necron Warrior") == 2
+
+
+def test_insatiable_frugivore():
+    g, me, ops = new_game()
+    me.graveyard += [land("Forest", [G], basic=True) for _ in range(6)]
+    put(g, real("Insatiable Frugivore"), me)
+    assert sum(1 for pm in me.battlefield if pm.name == "Food") == 3
+
+
+def test_interceptor_and_jocasta():
+    g, me, ops = new_game()
+    leg = put(g, creature("Legend", "2B", 3, 3, legendary=True), me)
+    me.commanders.append(leg.card)
+    leg.summoning_sick = False
+    ic, jo = real("Interceptor, Shadow's Hound"), real("Jocasta, Automaton Avenger")
+    me.graveyard += [ic, jo]
+    give_lands(g, me, 3, (B,))
+    g._declare_attackers(me, [(leg, ops[0])])
+    run(g)
+    on = {pm.card.name: pm for pm in me.battlefield}
+    assert on["Interceptor, Shadow's Hound"].attacking is ops[0] and on["Jocasta, Automaton Avenger"].tapped
+
+
+def test_jarad_returns():
+    g, me, ops = new_game()
+    for nm in ("Swamp", "Forest"):
+        l_ = land(nm, [B])
+        l_.subtypes = {nm}
+        g.move_to_battlefield(l_, me)
+    jr = real("Jarad, Golgari Lich Lord")
+    me.graveyard.append(jr)
+    j = next(i for i, ab in enumerate(jr.gy_abilities) if ab.get("pay"))
+    assert g.activate_gy_ability(me, jr, j)
+    assert jr in me.hand and not me.battlefield
+
+
+def test_jeleva():
+    g, me, ops = new_game()
+    jl = real("Jeleva, Nephalia's Scourge")
+    me.hand.append(jl)
+    for col in (U, B, R, R):
+        give_lands(g, me, 1, (col,))
+    hits = []
+    ops[0].library += [sorcery("Free", "3R", fn=lambda gg, c, t: hits.append(1))]
+    assert g.cast(me, jl)
+    run(g)
+    pm = next(x for x in me.battlefield if x.card is jl)
+    pm.summoning_sick = False
+    g._declare_attackers(me, [(pm, ops[0])])
+    run(g)
+    assert hits
+
+
+def test_jeskai_infiltrator():
+    g, me, ops = new_game()
+    ji = put(g, real("Jeskai Infiltrator"), me)
+    g.deal_damage(ji, ops[0], 2, combat=True)
+    run(g)
+    assert sum(1 for pm in me.battlefield if getattr(pm.card, "_fd_kind", None) == "manifest") == 2
+
+
+def test_jolted_awake():
+    g, me, ops = new_game()
+    me.graveyard.append(bear("Two", "1G"))
+    real("Jolted Awake").on_cast_resolve(g, me, [])
+    assert any(pm.name == "Two" for pm in me.battlefield) and me.energy == 0
+
+
+def test_kefka():
+    g, me, ops = new_game()
+    put(g, real("Kefka, Dancing Mad"), me)
+    ops[0].graveyard.append(bear("K", "2B"))
+    l0 = ops[0].life
+    g.emit("end_step", player=me)
+    run(g)
+    assert any(pm.name == "K" for pm in me.battlefield) and ops[0].life == l0 - 3
+
+
+def test_keskit():
+    g, me, ops = new_game()
+    ke = put(g, real("Keskit, the Flesh Sculptor"), me)
+    ke.summoning_sick = False
+    for i in range(3):
+        put(g, artifact(f"A{i}"), me)
+    me.library += [bear("x1"), bear("x2"), bear("x3")]
+    idx = next(i for i, ab in enumerate(ke.card.activated_abilities) if ab.get("pay"))
+    assert g.activate_ability(ke, idx)
+    run(g)
+    assert len(me.hand) == 2
+
+
+def test_kess():
+    g, me, ops = new_game()
+    put(g, real("Kess, Dissident Mage"), me)
+    s = _instant("Again")
+    me.graveyard.append(s)
+    give_lands(g, me, 1, (R,))
+    assert g.play_from_graveyard(me, s)
+    run(g)
+    assert s in me.exile
+
+
+def test_kheru_mind_eater():
+    g, me, ops = new_game()
+    kh = put(g, real("Kheru Mind-Eater"), me)
+    ops[0].hand.append(bear("Stolen"))
+    g.deal_damage(kh, ops[0], 1, combat=True)
+    run(g)
+    g.sba()
+    assert any(c.name == "Stolen" for c in me.exile_play)
+
+
+def test_klaw():
+    g, me, ops = new_game()
+    kl = put(g, real("Klaw, Master of Sound"), me)
+    ops[0].library.append(bear("Top"))
+    g.deal_damage(kl, ops[0], 3, combat=True)
+    run(g)
+    c = next(x for x in me.exile_play if x.name == "Top")
+    give_lands(g, me, 2)
+    assert g.play_from_exile(me, c)
+    run(g)
+    assert kl.has("indestructible")
+
+
+def test_kotis():
+    g, me, ops = new_game()
+    put(g, real("Kotis, Sibsig Champion"), me)
+    c = bear("Back")
+    me.graveyard += [bear("e1"), bear("e2"), bear("e3"), c]
+    give_lands(g, me, 2)
+    assert g.play_from_graveyard(me, c)
+    run(g)
+    assert sum(1 for x in me.exile if x.name.startswith("e")) == 3
+
+
+def test_kytheon_transforms():
+    g, me, ops = new_game()
+    ky = put(g, real("Kytheon, Hero of Akros // Gideon, Battle-Forged"), me)
+    others = [put(g, bear(f"O{i}"), me) for i in range(2)]
+    for pm in [ky] + others:
+        pm.summoning_sick = False
+    decl = g._declare_attackers(me, [(pm, ops[0]) for pm in [ky] + others])
+    g._finish_combat(decl)
+    run(g)
+    assert any(pm.name == "Gideon, Battle-Forged" for pm in me.battlefield)
