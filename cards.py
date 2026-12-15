@@ -368,7 +368,7 @@ def attach_generic_effects(card):
 def mill(game, player, n):
     """Mueve las n cartas de arriba de la biblioteca al cementerio."""
     milled = []
-    _mc = []
+    cards_ = []
     for _ in range(n):
         if not player.library:
             break
@@ -377,12 +377,12 @@ def mill(game, player, n):
         card._from_lib_turn = game.turn        # "put into a graveyard from a library this turn"
         player.graveyard.append(card)
         milled.append(card.name)
-        _mc.append(card)
+        cards_.append(card)
         game.emit("to_graveyard", player=player, card=card)
     if milled:
         game.log(f"{player.name} muele {len(milled)} carta(s): "
                  + ", ".join(milled))
-        game.emit("milled", player=player, cards=_mc)     # "whenever a player mills …"
+        game.note_milled(player, cards_)
 
 
 def reanimate(game, ctrl, card):

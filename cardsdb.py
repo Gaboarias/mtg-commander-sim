@@ -823,6 +823,7 @@ def _fight_effect():
             game.log(f"{fighter.name} pelea con {_tg.name}")
             game.deal_damage(fighter, _tg, fighter.power, combat=False)
             game.deal_damage(_tg, fighter, _tg.power, combat=False)
+            game.note_fight(fighter, _tg)
             game.sba()
         cands = [(f"{c.name} {c.power}/{c.toughness}", c) for c in mine]
         _human_target_choice(game, ctrl, "etb_target",
@@ -9105,6 +9106,8 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
                 ctrl.draw(_dn, game)
             if not _fs:                           # "whenever you scry / surveil"
                 game.emit(kind, player=ctrl, looked=len(looked))
+                if game.listens("any_scry"):      # "whenever an opponent scries / surveils"
+                    game.emit("any_scry", player=ctrl, kind=kind)
 
         def _apply(choice):
             c = looked[st["i"]]
@@ -9252,6 +9255,7 @@ def _search_library_effect(keep_pred, to_battlefield=False, allow_none=True,
         if hasattr(game, "search_allowed") and not game.search_allowed(ctrl):
             return
         _win = game.search_window(ctrl) if hasattr(game, "search_window") else None
+        game.note_search(ctrl)
         cands = [c for c in (ctrl.library[-_win:] if _win else ctrl.library) if keep_pred(c)]
         if not cands:
             game.log(f"{ctrl.name} busca en su biblioteca pero no encuentra {label}")
@@ -9305,8 +9309,8 @@ def _explore_effect():
         if not ctrl.library:
             then()
             return
-        game.emit("explored", player=ctrl, perm=perm)
         top = ctrl.library[-1]                 # ojear el tope
+        game.emit("explored", player=ctrl, perm=perm, card=top)
         if top.is_land():
             ctrl.library.pop()
             ctrl.hand.append(top)
@@ -10959,6 +10963,7 @@ def _atomic_effect(text):
                 game.deal_damage(x, y, a1)
                 game.deal_damage(y, x, a2)
                 game.log(f"{x.name} pelea con {y.name}")
+                game.note_fight(x, y)
                 game.sba()
             if ctrl is getattr(game, "interactive_human", None):
                 _choose_tgt(game, ctrl, mine, "Elegí tu criatura que pelea",
@@ -15246,6 +15251,7 @@ def _atomic_effect(text):
                 game.deal_damage(src, pm, a1)
                 game.deal_damage(pm, src, a2)
                 game.log(f"{src.name} pelea con {pm.name}")
+                game.note_fight(src, pm)
                 game.sba()
             _human_target_choice(game, ctrl, "etb_target", "Pelear con:", cands, _do,
                                  allow_none=True)
@@ -23989,6 +23995,7 @@ def _build_card_from_data_impl(data: dict) -> Card:
                         game.log(f"{ctrl.name} abre la puerta {_o.name}")
                         if _o.on_etb:
                             _o.on_etb(game, ctrl, perm)
+                        game.emit("room_full_unlock", player=ctrl, perm=perm)   # "whenever you fully unlock a Room"
                     return {"cost": other.cost or parse_cost("0"), "tap": False, "sacrifice_self": False,
                             "label": f"Abrir {other.name}", "effect": _eff, "target_spec": None, "target_count": 1,
                             "is_copy_ability": False, "sorcery_speed": True, "once": True}
