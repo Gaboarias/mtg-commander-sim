@@ -533,7 +533,7 @@ class Policy:
             if done is not None and perm.uid in done:
                 continue
             for j, ab in enumerate(getattr(perm.card, "activated_abilities", ()) or ()):
-                if ab.get("mana_ab") or ab.get("mana_ability") or ab.get("bot_skip"):
+                if ab.get("mana_ab") or ab.get("mana_yield") is not None or ab.get("bot_skip"):
                     continue            # maná flotante sin destino (se usa al pagar: _float_mana_for) / azar
                 if ab.get("ai") is not None and not ab["ai"](game, me, perm):
                     continue            # la habilidad dice cuándo le conviene al bot

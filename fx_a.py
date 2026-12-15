@@ -1660,6 +1660,18 @@ def _haruspex(card, data, text, m):
         k = min(max(1, amt or 1), perm.counters.get("+1/+1", 0))
         perm.counters["+1/+1"] = perm.counters.get("+1/+1", 0) - k
     card.mana_tap_fx = fx
+    card.mana_x_var = True              # X a elección: al pagar, el menor que alcanza
+
+    def _float(game, ctrl, perm, targets):   # el humano elige X y lo deja flotando
+        k = min(max(1, getattr(game, "_ability_x", 0) or 1), perm.counters.get("+1/+1", 0))
+        if k <= 0:
+            return
+        perm.counters["+1/+1"] -= k
+        game.add_mana_any(ctrl, k, one_color=True, src=perm.name)
+    card.activated_abilities = tuple(card.activated_abilities or ()) + ({
+        "cost": Cost(0, ()), "tap": True, "label": "Quitar X contadores +1/+1: agregar X maná de un color",
+        "effect": _float, "target_spec": None, "target_count": 1, "mana_ab": True,
+        "x_free": lambda g, pm: pm.counters.get("+1/+1", 0)},)
 
 
 @line("whenever ~ attacks, you may cast target instant or sorcery card with mana value less than or equal to his power "

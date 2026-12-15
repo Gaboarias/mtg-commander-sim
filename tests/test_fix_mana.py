@@ -408,3 +408,108 @@ def test_interactive_human_sees_and_spends_floating_mana():
     assert any(c["zone"] == "hand" and c["i"] == i for c in st["legal"]["casts"])
     ig.cast(i)
     assert any(pm.card is bear for pm in hu.battlefield) and hu.pool == []
+
+
+# ------------------------------------------------- revisión del coordinador ---
+
+def test_mana_abilities_still_fire_activation_triggers():
+    g, me, ops = new_game()
+    seen = []
+    watcher = build("Watcher", "{1}", "Artifact", "")
+    watcher.triggers = {"you_activated": lambda g_, perm, **kw: seen.append(kw.get("mana_ability"))}
+    put(g, watcher, me)
+    altar = put(g, real("Ashnod's Altar"), me)
+    put(g, creature("Fodder", "1", 1, 1), me)
+    assert g.activate_ability(altar, 0)
+    assert pool(me) == ["C", "C"]                    # el maná, ya (sin pila)
+    run(g)
+    assert seen == [True]                             # …y "whenever you activate an ability" disparó
+
+
+def test_isnt_a_mana_ability_triggers_skip_mana_abilities():
+    g, me, ops = new_game()
+    put(g, real("Harsh Mentor"), me)                  # "if it isn't a mana ability"
+    put(g, real("Avalanche of Sector 7"), me)         # cualquier habilidad de un artefacto
+    altar = put(g, real("Ashnod's Altar"), ops[0])
+    put(g, creature("Fodder", "1", 1, 1), ops[0])
+    life = ops[0].life
+    assert g.activate_ability(altar, 0)
+    run(g)
+    assert ops[0].life == life - 1                    # Avalanche sí (1), Harsh Mentor no (2)
+
+
+def test_human_any_color_on_a_bot_turn_is_not_lost():
+    g, me, ops = new_game()
+    g.interactive_human = me
+    g.active_index = 1                                # turno de un bot: no se puede preguntar ya
+    g.add_mana_any(me, 2, one_color=False, src="Test")
+    assert g.pending_choice is None and len(me.pool) == 2
+    assert me.can_pay(cost("{R}{U}"))                 # el color se fija al gastarlo
+    assert me.pay(cost("{R}{U}")) and me.pool == []
+    g.add_mana_any(me, 2, one_color=True, src="Test")
+    assert not me.can_pay(cost("{R}{U}"))             # "any ONE color": los dos del mismo
+    assert me.pay(cost("{G}")) and pool(me) == ["G"]
+
+
+def test_human_any_color_keeps_red_with_leyline_tyrant():
+    g, me, ops = new_game()
+    g.interactive_human = me
+    g.active_index = 1
+    put(g, real("Leyline Tyrant"), me)
+    g.add_mana_any(me, 1, src="Test")
+    g.empty_mana_pools()
+    assert pool(me) == ["R"]
+
+
+def test_human_any_color_surplus_is_asked():
+    g, me, ops = new_game()
+    g.interactive_human = me
+    g.active_index = 0
+    give_lands(g, me, 1, colors=(G,))
+    put(g, real("Regal Behemoth"), me)
+    assert me.pay(cost("{G}"))
+    pc = g.pending_choice
+    assert pc and pc["kind"] == "mana" and me.pool == []
+    g.pending_choice = None
+    pc["_apply"](next(o["i"] for o in pc["options"] if "azul" in o["name"]))
+    assert pool(me) == ["U"]
+
+
+def test_regal_behemoth_extra_pays_a_color_the_land_cannot_make():
+    g, me, ops = new_game()
+    give_lands(g, me, 1, colors=(G,))
+    put(g, real("Regal Behemoth"), me)
+    assert me.can_pay(cost("{R}")) and not me.can_pay(cost("{R}{U}"))
+    assert me.pay(cost("{R}"))
+    assert pool(me) == ["G"]                          # el Bosque dio {G}; el extra pagó el {R}
+
+
+def test_hazel_chooses_x_instead_of_the_maximum():
+    g, me, ops = new_game()
+    hz = put(g, real("Hazel of the Rootbloom"), me)
+    hz.summoning_sick = False
+    toks = []
+    for _ in range(3):
+        t = put(g, creature("Tok", "", 1, 1), me)
+        t.is_token = True
+        toks.append(t)
+    assert me.pay(cost("{W}"))
+    assert sum(1 for t in toks if t.tapped) == 1 and me.pool == []    # X = 1, no 3
+    hz.tapped = False
+    for t in toks:
+        t.tapped = False
+    j = next(i for i, a in enumerate(hz.card.activated_abilities) if a.get("x_free"))
+    assert g.activate_ability(hz, j, x=2)             # el humano/bot elige X para dejarlo flotando
+    assert sum(1 for t in toks if t.tapped) == 2 and len(me.pool) == 2 and me.life == 36
+
+
+def test_devouring_monster_x_counters():
+    g, me, ops = new_game()
+    mon = build("Gorger", "{4}", "Creature — Horror",
+                "Devouring Monster — {T}, Remove X +1/+1 counters from this creature: Add X mana of any one color.",
+                2, 2)
+    pm = put(g, mon, me)
+    pm.summoning_sick = False
+    pm.counters["+1/+1"] = 4
+    assert me.pay(cost("{B}{B}"))
+    assert pm.counters["+1/+1"] == 2 and me.pool == []

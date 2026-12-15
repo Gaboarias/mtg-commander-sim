@@ -201,22 +201,28 @@ class ManaUnit:
     """Un maná en la reserva flotante (regla 106.4): color W/U/B/R/G/C, una
     restricción de gasto opcional ("spend this mana only to …": `only(obj)` recibe
     el hechizo (Card) o el permanente cuya habilidad se paga) y, para "until end of
-    turn, you don't lose this mana", el turno hasta el que no se pierde."""
-    __slots__ = ("color", "only", "keep_turn", "src")
+    turn, you don't lose this mana", el turno hasta el que no se pierde.
+    color "*" = maná "of any color" del HUMANO cuyo color se fija al gastarlo (uno de
+    `any_of`): cuando no puede elegir en el momento (turno de un bot)."""
+    __slots__ = ("color", "only", "keep_turn", "src", "any_of")
 
-    def __init__(self, color, only=None, keep_turn=None, src=""):
+    def __init__(self, color, only=None, keep_turn=None, src="", any_of=""):
         self.color = color
         self.only = only
         self.keep_turn = keep_turn
         self.src = src
+        self.any_of = any_of
 
     def __repr__(self):
-        return "{%s}" % self.color
+        return "{%s}" % ("/".join(self.any_of) if self.color == "*" else self.color)
 
 
-def _unit_pays(pip, color, any_cols=()) -> bool:
+def _unit_pays(pip, color, any_cols=(), any_of="") -> bool:
     """¿Un maná de `color` paga el símbolo `pip`? ({C} solo con incoloro; un color de
-    `any_cols` se gasta 'as though it were mana of any color' en símbolos de color)."""
+    `any_cols` se gasta 'as though it were mana of any color' en símbolos de color;
+    "*" = de cualquiera de `any_of`, a elegir al gastarlo)."""
+    if color == "*":
+        return any(_unit_pays(pip, c, any_cols) for c in any_of)
     if str(pip) == color:
         return True
     cols = pip_colors(pip)
@@ -1385,11 +1391,27 @@ class Player:
             pool.append(ManaUnit(c, only, kt, src))
         return "".join("{%s}" % c for c in cols)
 
+    def add_mana_wild(self, n, allowed="WUBRG", game=None, only=None, keep_eot=False, src="",
+                      one_color=False) -> str:
+        """`n` maná "of any color" (de `allowed`) cuyo color se fija al gastarlo: el del
+        humano cuando no puede elegirlo en el momento (turno de un bot). Al gastarlo
+        el motor le da el color que el pago necesita (lo que el humano elegiría).
+        `one_color` ("any one color"): el lote comparte la lista `any_of`; el primero
+        que se gasta fija el color de todos."""
+        g = game if game is not None else self.__dict__.get("_game")
+        kt = g.turn if (keep_eot and g is not None) else None
+        pool = self.__dict__.setdefault("pool", [])
+        shared = list(allowed) if one_color else None
+        units = [ManaUnit("*", only, kt, src, any_of=(shared if one_color else allowed))
+                 for _ in range(max(0, int(n)))]
+        pool.extend(units)
+        return "".join(repr(u) for u in units)
+
     def pool_str(self) -> str:
         """La reserva como texto ("{B}{B}{R}"), para el log y la UI."""
         order = {c: i for i, c in enumerate("WUBRGC")}
-        return "".join("{%s}" % u.color for u in sorted(self.__dict__.get("pool") or (),
-                                                         key=lambda u: order.get(u.color, 9)))
+        return "".join(repr(u) for u in sorted(self.__dict__.get("pool") or (),
+                                               key=lambda u: order.get(u.color, 9)))
 
     def _pool_usable(self) -> list:
         """El maná flotante que se puede gastar en lo que se está pagando ahora."""
@@ -1399,19 +1421,37 @@ class Player:
     def _pool_alloc(self, cost):
         """Reparte la reserva sobre `cost`: primero los símbolos de color (con maná de
         ese color), después el genérico. Devuelve (coste que falta pagar, maná usado)."""
+        return self._pool_alloc3(cost)[:2]
+
+    def _pool_alloc3(self, cost):
+        """_pool_alloc + el color que toma cada maná "*" usado ({id(unidad): color})."""
         if cost is None or not self.__dict__.get("pool"):
-            return cost, []
+            return cost, [], {}
         units = self._pool_usable()
         if not units:
-            return cost, []
+            return cost, [], {}
         anyc = self.__dict__.get("_spend_any") or ()
-        # lo restringido y lo que se pierde al terminar el paso, antes
-        units.sort(key=lambda u: (u.only is None, u.keep_turn is not None))
-        used, left = [], []
+        # lo restringido y lo que se pierde al terminar el paso, antes; el comodín al final
+        units.sort(key=lambda u: (u.color == "*", u.only is None, u.keep_turn is not None))
+        used, left, picks, grp = [], [], {}, {}
+
+        def _ao(u):                      # colores posibles del comodín (un lote "any one color" ya fijado)
+            return grp.get(id(u.any_of), u.any_of) if isinstance(u.any_of, list) else u.any_of
+
+        def _pick(u, c):
+            picks[id(u)] = c
+            if isinstance(u.any_of, list):
+                grp[id(u.any_of)] = [c]
         for pip in sorted(cost.pips, key=lambda x: len(pip_colors(x)) if "/" in str(x) else 0):
-            u = next((u for u in units if _unit_pays(pip, u.color)), None)
+            u = next((u for u in units if u.color != "*" and _unit_pays(pip, u.color)), None)
+            if u is None:
+                u = next((u for u in units if u.color == "*" and _unit_pays(pip, "*", (), _ao(u))), None)
+                if u is not None:
+                    _pick(u, next(c for c in _ao(u) if _unit_pays(pip, c)))
             if u is None and anyc:
-                u = next((u for u in units if _unit_pays(pip, u.color, anyc)), None)
+                u = next((u for u in units if _unit_pays(pip, u.color, anyc, _ao(u))), None)
+                if u is not None and u.color == "*":
+                    _pick(u, next(c for c in _ao(u) if _unit_pays(pip, c, anyc)))
             if u is None:
                 left.append(pip)
                 continue
@@ -1419,13 +1459,17 @@ class Player:
             used.append(u)
         gen = cost.generic
         if gen > 0 and units:
-            units.sort(key=lambda u: (u.only is None, u.keep_turn is not None, u.color != "C"))
+            units.sort(key=lambda u: (u.color == "*", u.only is None, u.keep_turn is not None, u.color != "C"))
             k = min(gen, len(units))
+            for u in units[:k]:
+                if u.color == "*":       # genérico: un color que todavía no se gastó (converge/sunburst)
+                    seen = {x.color for x in used if x.color != "*"} | set(picks.values())
+                    _pick(u, next((c for c in _ao(u) if c not in seen), (list(_ao(u)) or ["C"])[0]))
             used += units[:k]
             gen -= k
         if not used:
-            return cost, []
-        return Cost(gen, tuple(left)), used
+            return cost, [], {}
+        return Cost(gen, tuple(left)), used, picks
 
     def can_pay_for(self, cost, obj, spend_any=None, exclude=None) -> bool:
         """can_pay sabiendo QUÉ se paga (`obj`: el hechizo o el permanente de la
@@ -1510,7 +1554,7 @@ class Player:
                          and not any(getattr(x.card, "haste_abilities", False) for x in self.battlefield))
                 and (not getattr(p.card, "_cond_mana", False) or self.produced(p))]
 
-    def produced(self, p) -> dict:
+    def produced(self, p, _no_any=False) -> dict:
         """Opciones de maná de la fuente `p`, con los bonos por tierra: auras de
         tierra (Wild Growth, Utopia Sprawl), 'whenever you tap a land for mana, add
         one more' (Mana Reflection/Zendikar Resurgent) y los globales (Mana Flare)."""
@@ -1578,6 +1622,7 @@ class Player:
         if not p.card.is_land():
             return opts
         bonus = 0
+        _any_b = False
         for pl in p.game.players:
             for src in pl.battlefield:
                 c = src.card
@@ -1589,14 +1634,20 @@ class Player:
                     if _ylf is not None and not src.abilities_off():
                         bonus += _ylf(p.game, src) or 0      # "while you're the monarch" (condicional)
                     _yla = getattr(c, "your_land_bonus_any_fn", None)
-                    if _yla is not None and not src.abilities_off():
-                        bonus += _yla(p.game, src) or 0      # "an additional one mana of any color"
+                    if _yla is not None and not src.abilities_off() and not _no_any:
+                        _ab = _yla(p.game, src) or 0         # "an additional one mana of any color"
+                        bonus += _ab
+                        _any_b = _any_b or _ab > 0
                 bonus += getattr(c, "any_land_bonus", 0)
                 _ltb = getattr(c, "land_tap_bonus", None)     # Barbflare Gremlin: condicional
                 if _ltb is not None and not src.abilities_off():
                     bonus += _ltb(src, p) or 0
         if bonus:
             opts = {k: v + bonus for k, v in opts.items()}
+        if _any_b and opts:              # el extra de cualquier color paga un símbolo que la tierra no da
+            _mx = max(opts.values())
+            for c in ("W", "U", "B", "R", "G"):
+                opts.setdefault(c, _mx)
         return opts
 
     def available_mana(self) -> int:
@@ -1666,6 +1717,19 @@ class Player:
                 return plan, life
         return None, 0
 
+    def _leftover(self, p, col, amt) -> str:
+        """Colores posibles de lo que SOBRA de la fuente `p` tras pagar un símbolo con
+        `col` ("*" = cualquiera; "RW" = rojo o blanco)."""
+        if getattr(p.card, "mana_any_combo", False):
+            return "*"
+        b = self._land_any_bonus(p)
+        if b:
+            nat = "".join(k for k in (self.produced(p, _no_any=True) or {}))
+            if col in nat:
+                return "*" if b >= amt - 1 else col
+            return nat or "*"                # el extra pagó el símbolo: queda el maná propio de la tierra
+        return col
+
     def _land_any_bonus(self, p) -> int:
         """Maná extra 'of any color' al girar la tierra `p` (Regal Behemoth)."""
         if not p.card.is_land() or getattr(p, "game", None) is None:
@@ -1683,6 +1747,19 @@ class Player:
         plan = self._assign_greedy(cost, sources)
         if plan is None and cost.pips:
             plan = self._assign_search(cost, sources)
+        # "Add X mana" con X a elección (Hazel: girar X fichas; quitar X contadores): el
+        # menor X que alcanza, no siempre el máximo
+        for perm, _col, amt in list(plan or ()):
+            if not getattr(perm.card, "mana_x_var", False) or (amt or 1) <= 1:
+                continue
+            for k in range(1, amt):
+                src2 = [(q, ({c: min(v, k) for c, v in o.items()} if q is perm else o)) for q, o in sources]
+                p2 = self._assign_greedy(cost, src2)
+                if p2 is None and cost.pips:
+                    p2 = self._assign_search(cost, src2)
+                if p2 is not None:
+                    plan, sources = p2, src2
+                    break
         return plan
 
     @staticmethod
@@ -1760,7 +1837,7 @@ class Player:
         left = {}       # fuente ya usada -> (color, maná que le sobra): Black Lotus paga {R}{R}{R}
         for pip in sorted(cost.pips, key=lambda x: len(pip_colors(x)) if "/" in str(x) else 0):
             _reuse = next((i for i, (col, amt) in left.items()
-                           if amt > 0 and (col == "*" or self._pip_pay(pip, {col: amt}))), None)
+                           if amt > 0 and (col == "*" or self._pip_pay(pip, {c: amt for c in col}))), None)
             if _reuse is not None:
                 col, amt = left[_reuse]
                 left[_reuse] = (col, amt - 1)
@@ -1784,8 +1861,7 @@ class Player:
             plan.append((p, col, amt))
             generic_pool += amt - 1  # 1 paga el pip, el resto va a generico
             if amt > 1:     # "two mana in any combination of colors": lo que sobra es de cualquier color
-                left[best] = ("*" if getattr(p.card, "mana_any_combo", False) or self._land_any_bonus(p) >= amt - 1
-                              else col, amt - 1)
+                left[best] = (self._leftover(p, col, amt), amt - 1)
 
         # 2) generico: primero el sobrante, luego las fuentes que mas produzcan.
         need = cost.generic - generic_pool
@@ -1840,7 +1916,8 @@ class Player:
     def _float_surplus(self, plan, cost, life_paid):
         """106.4: lo que las fuentes giradas produjeron de más queda en la reserva
         (Sol Ring para un coste {1} deja {C} flotando). Solo cuando el reparto es
-        inequívoco (sin símbolos alternativos ni vida pagada)."""
+        inequívoco (sin símbolos alternativos ni vida pagada). Lo que sobra "de
+        cualquier color" lo elige el bot (choose_mana_colors) o el humano (Game.add_mana_any)."""
         if not plan or cost is None or life_paid or any(
                 str(pp).startswith("2/") or str(pp).endswith("/P") for pp in cost.pips):
             return
@@ -1848,34 +1925,53 @@ class Player:
         made = []
         for perm, col, amt in plan:
             a = max(1, int(amt or 1))
-            _any = getattr(perm.card, "mana_any_combo", False) or self._land_any_bonus(perm) >= a - 1
+            lo = self._leftover(perm, col, a) if a > 1 else col
             only = getattr(perm.card, "mana_only_for", None)
             made.append([col, only])
-            made += [["*" if _any else col, only] for _ in range(a - 1)]
+            made += [[lo, only] for _ in range(a - 1)]
         if len(made) <= cost.generic + len(cost.pips):
             return
+
+        def _cs(m):
+            return "WUBRG" if m[0] == "*" else m[0]
         for pip in sorted(cost.pips, key=lambda x: len(pip_colors(x)) if "/" in str(x) else 0):
-            m = next((m for m in made if m[0] != "*" and _unit_pays(pip, m[0], anyc)), None) or \
-                next((m for m in made if m[0] == "*" and str(pip) != "C"), None)
+            m = next((m for m in made if len(m[0]) == 1 and m[0] != "*" and _unit_pays(pip, m[0], anyc)), None) or \
+                next((m for m in made if (len(m[0]) > 1 or m[0] == "*")
+                      and any(_unit_pays(pip, c, anyc) for c in _cs(m))), None)
             if m is None:
                 return
             made.remove(m)
-        made.sort(key=lambda m: (m[0] == "*", m[0] != "C"))
+        made.sort(key=lambda m: (m[0] == "*", len(m[0]) > 1, m[0] != "C"))
         made = made[cost.generic:]
-        if not made:
-            return
-        _wild = [m for m in made if m[0] == "*"]
-        _cols = iter(self.choose_mana_colors(len(_wild)) if _wild else ())
+        groups = {}
         for m in made:
-            self.add_mana(next(_cols) if m[0] == "*" else m[0], only=m[1], src="sobrante")
+            if len(m[0]) == 1 and m[0] != "*":
+                self.add_mana(m[0], only=m[1], src="sobrante")
+            else:
+                groups.setdefault((_cs(m), m[1]), []).append(m)
+        g = self.__dict__.get("_game")
+        for (allowed, only), ms in groups.items():
+            if g is not None and self is getattr(g, "interactive_human", None):
+                g.add_mana_any(self, len(ms), allowed=allowed, only=only, src="maná sobrante")
+            else:
+                for c in self.choose_mana_colors(len(ms), allowed):
+                    self.add_mana(c, only=only, src="sobrante")
 
     def pay(self, cost: Cost, exclude=None) -> bool:
         if cost is None:
             return True
-        _residual, _pool_used = self._pool_alloc(cost)
+        _residual, _pool_used, _wild = self._pool_alloc3(cost)
         plan, _life_paid = self._channel_plan(_residual, exclude)
         if plan is None:
             return False
+        for _u in _pool_used:                  # el maná "*" toma el color con que se gasta
+            if id(_u) in _wild:
+                _u.color = _wild[id(_u)]
+                if isinstance(_u.any_of, list):
+                    _u.any_of[:] = [_u.color]  # "any one color": el resto del lote queda de ese color
+                    for _o in self.pool:
+                        if _o.color == "*" and _o.any_of is _u.any_of:
+                            _o.color = _u.color
         self._last_phy_life = _life_paid
         if _life_paid:
             # Channel (1 vida por {C}) y maná phyrexiano (2 vida por símbolo)
@@ -7124,14 +7220,16 @@ class Game:
                                 __e(gg, __c, __p, list(__tg))),
                     }
 
-        if ab.get("mana_ab") or ab.get("mana_ability"):
+        _mana_ab = bool(ab.get("mana_ab") or ab.get("mana_ability"))
+        if _mana_ab:
             _resolve(self)               # 605.3: las habilidades de maná no usan la pila
-            return True
-        self.stack.append(StackObject(
-            ctrl, _resolve, source=perm.card, targets=_t,
-            label=f"ability:{perm.name}:{ab.get('label', '')}", kind="ability",
-            perm=perm, is_copy_ability=is_copy))
-        obj = self.stack[-1]
+            obj = None                   # (pero SON habilidades activadas: los disparos de abajo sí van)
+        else:
+            self.stack.append(StackObject(
+                ctrl, _resolve, source=perm.card, targets=_t,
+                label=f"ability:{perm.name}:{ab.get('label', '')}", kind="ability",
+                perm=perm, is_copy_ability=is_copy))
+            obj = self.stack[-1]
         # "whenever you activate an ability …" (dueño del permanente que observa) y
         # "whenever an ability of equipped creature is activated" (equipo anexado):
         # el disparo recibe la habilidad, su objeto en la pila y lo pagado
@@ -7143,7 +7241,7 @@ class Game:
         if _wat:
             _info = {"subject": perm, "ability": ab, "obj": obj, "activator": ctrl,
                      "sacrificed": sum(1 for d in self.departures if d["seq"] > _dep0 and d["kind"] == "sacrificed"),
-                     "life_paid": (pay_life or 0) + (_phy_life or 0)}
+                     "life_paid": (pay_life or 0) + (_phy_life or 0), "mana_ability": _mana_ab}
             for src, _k, cb in _wat:
                 self.stack.append(StackObject(
                     src.controller, (lambda g, _cb=cb, _s=src, _kw=dict(_info): g._run_trigger(_cb, _s, _kw)),
@@ -7158,10 +7256,12 @@ class Game:
                     cb = (src.card.triggers or {}).get("opp_activated")
                     if cb and not src.abilities_off():
                         self.stack.append(StackObject(
-                            pl, (lambda g, _cb=cb, _s=src, _pm=perm, _c=ctrl:
-                                 g._run_trigger(_cb, _s, {"activator": _c, "subject": _pm})),
+                            pl, (lambda g, _cb=cb, _s=src, _pm=perm, _c=ctrl, _ma=_mana_ab:
+                                 g._run_trigger(_cb, _s, {"activator": _c, "subject": _pm, "mana_ability": _ma})),
                             source=src, label=f"opp_activated:{src.name}", kind="trigger", perm=src))
         self._targeted_triggers(ctrl, _t, spell=False)
+        if obj is None:                  # habilidad de maná: solo sus disparos (y los del coste) usan la pila
+            return self._after_stack_push(ctrl, self.stack[-1]) if self.stack else True
         return self._after_stack_push(ctrl, obj)
 
     _SPEC_OK = {
@@ -10965,6 +11065,70 @@ class Game:
         self.emit("each_main1", active=p)      # "at the beginning of each player's first main phase"
         self.resolve_stack()
 
+    _MANA_ES = {"W": "blanco", "U": "azul", "B": "negro", "R": "rojo", "G": "verde", "C": "incoloro"}
+
+    def add_mana_any(self, player, n, allowed="WUBRG", one_color=False, only=None, keep_eot=False, src=""):
+        """'Add N mana of any (one) color' / 'in any combination of colors' a la reserva.
+        Bot: Player.choose_mana_colors. Humano: en su turno elige ya (pending_choice
+        "mana": todo de un color, de a uno, o lo sugerido); en el turno de un bot (solo
+        agrega maná respondiendo) el maná queda "de cualquier color" y su color se fija
+        al gastarlo (add_mana_wild), así no se pierde esperando la decisión."""
+        n = max(0, int(n or 0))
+        allowed = "".join(c for c in allowed if c in self._MANA_ES) or "C"
+        if n <= 0 or player is None:
+            return
+
+        def put(cols):
+            txt = player.add_mana(list(cols), self, only=only, keep_eot=keep_eot, src=src)
+            if txt:
+                self.log(f"{player.name} agrega {txt}" + (f" ({src})" if src else ""))
+        hu = getattr(self, "interactive_human", None)
+        if hu is None or player is not hu or len(allowed) == 1:
+            put(player.choose_mana_colors(n, allowed, one_color))
+            return
+        try:
+            own = self.ap() is hu
+        except Exception:  # noqa: BLE001
+            own = False
+        if not own:
+            txt = player.add_mana_wild(n, allowed, self, only=only, keep_eot=keep_eot, src=src, one_color=one_color)
+            self.log(f"{player.name} agrega {txt}" + (f" ({src})" if src else "") + " (el color se elige al gastarlo)")
+            return
+        sug = player.choose_mana_colors(n, allowed, one_color)
+        order = list(dict.fromkeys([sug[0]] + list(allowed)))
+        lbl = f"{src}: " if src else ""
+        es = self._MANA_ES
+
+        def ask(prompt, opts, fn):
+            self.pending_choice = {
+                "kind": "mana", "prompt": prompt, "card": src or None,
+                "options": [{"i": i, "name": nm, "ok": True} for i, (nm, _o) in enumerate(opts)],
+                "allow_none": False,
+                "_apply": (lambda idx, _o=[o for _nm, o in opts], _f=fn:
+                           _f(_o[idx] if idx is not None and 0 <= idx < len(_o) else _o[0])),
+            }
+        if one_color:
+            ask(f"{lbl}elegí el color de {n} maná",
+                [(f"{n}× {es[c]}" + (" (sugerido)" if c == sug[0] else ""), c) for c in order],
+                lambda c: put([c] * n))
+            return
+
+        def step(k, acc):
+            if k <= 0:
+                put(acc)
+                return
+            opts = []
+            if not acc:
+                opts.append(("Sugerido: " + "".join("{%s}" % c for c in sug), ("sug", None)))
+            opts += [(f"{'Todo lo que falta' if acc else 'Todo'} ({k}) {es[c]}", ("all", c)) for c in order]
+            if k > 1:
+                opts += [(f"1 {es[c]}", ("one", c)) for c in order]
+            have = "".join("{%s}" % c for c in acc) or "nada"
+            ask(f"{lbl}elegí {n} maná en cualquier combinación de colores (llevás {have}, faltan {k})", opts,
+                lambda o: put(sug) if o[0] == "sug" else
+                step(k - (k if o[0] == "all" else 1), acc + [o[1]] * (k if o[0] == "all" else 1)))
+        step(n, [])
+
     def empty_mana_pools(self, eot=False):
         """500.4: al terminar cada paso y fase, el maná que no se gastó se pierde.
         Ganchos genéricos (en la carta de un permanente sin habilidades anuladas):
@@ -10990,6 +11154,14 @@ class Game:
                             if getattr(pm.card, "mana_lost_becomes", None) and not pm.abilities_off()), None)
             out = []
             for u in pool:
+                if u.color == "*" and keeps and not (u.keep_turn == self.turn and not eot):
+                    for c in list(u.any_of):     # el humano le habría dado el color que se conserva
+                        u.color = c
+                        if any(pm.card.mana_keep(pm, u) for pm in keeps):
+                            if isinstance(u.any_of, list):
+                                u.any_of[:] = [c]
+                            break
+                        u.color = "*"
                 if (u.keep_turn == self.turn and not eot) or any(pm.card.mana_keep(pm, u) for pm in keeps):
                     out.append(u)
                 elif becomes:

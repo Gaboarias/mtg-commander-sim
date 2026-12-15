@@ -1942,6 +1942,8 @@ def _wizened_mentor(card, data, text, m):
         _mk(g, perm.controller, "a 1/1 white zombie creature token")
 
     def cb(g, perm, activator=None, **_kw):
+        if _kw.get("mana_ability"):
+            return                                   # "that isn't a mana ability"
         if activator is not None and activator in g.opponents(perm.controller):
             go(g, perm)
     _add_trig(card, "opp_activated", cb)
@@ -1957,6 +1959,8 @@ def _wizened_mentor(card, data, text, m):
 def _ashnod(card, data, text, m):
     def cb(g, perm, **info):
         sj = info.get("subject")
+        if info.get("mana_ability") or info.get("obj") is None:
+            return                                   # "that isn't a mana ability"
         if sj is None or not (sj.is_creature() or "artifact" in sj.card.types) or not info.get("sacrificed"):
             return
         me = perm.controller
@@ -1968,6 +1972,8 @@ def _ashnod(card, data, text, m):
       "do, copy that ability. you may choose new targets for the copy.")
 def _battlemage_bracers(card, data, text, m):
     def cb(g, perm, **info):
+        if info.get("mana_ability") or info.get("obj") is None:
+            return                                   # "if it isn't a mana ability"
         me = perm.controller
         _pay_may(g, me, "1", f"{perm.name}: ¿pagás {{1}} para copiar la habilidad?",
                  lambda: _copy_ability(g, me, info))
@@ -1978,6 +1984,8 @@ def _battlemage_bracers(card, data, text, m):
       "that much life again. if you do, copy that ability. you may choose new targets for the copy.")
 def _verrak(card, data, text, m):
     def cb(g, perm, **info):
+        if info.get("mana_ability") or info.get("obj") is None:
+            return                                   # "that isn't a mana ability"
         n = info.get("life_paid") or 0
         me = perm.controller
         if n <= 0 or me.life <= n:
@@ -3151,6 +3159,20 @@ def _hazel(card, data, text, m):
     card.produces = prod
     card._cond_mana = True
     card.mana_any_combo = True          # "X mana in any combination of colors"
+    card.mana_x_var = True              # X a elección: al pagar, el menor que alcanza
+
+    def _float(game, ctrl, perm, targets):   # el humano elige X y lo deja flotando
+        toks = sorted(_toks(perm, ctrl), key=lambda x: (x.is_creature(), _val(x)))
+        k = min(max(1, getattr(game, "_ability_x", 0) or 1), len(toks))
+        for t in toks[:k]:
+            t.tapped = True
+        game.log(f"{ctrl.name} gira {k} ficha(s) ({perm.name})")
+        game.add_mana_any(ctrl, k, src=perm.name)
+    card.activated_abilities = tuple(card.activated_abilities or ()) + ({
+        "cost": Cost(0, ()), "tap": True, "pay_life": 2,
+        "label": "Pagar 2 de vida y girar X fichas: agregar X maná", "effect": _float,
+        "target_spec": None, "target_count": 1, "mana_ab": True,
+        "x_free": lambda g, pm: len(_toks(pm, pm.controller))},)
 
     def fx(g, perm, amt):
         pl = perm.controller

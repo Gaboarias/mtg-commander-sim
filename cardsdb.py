@@ -1963,16 +1963,18 @@ def _parse_activated_core0(oracle: str, name: str = ""):
             def _st_eff(g, c, perm, tg, _k=mst.group(2).lower(),
                         _cols="".join(re.findall(r"\{([wubrgc])\}", mstb.group(0))).upper()):
                 n = perm.counters.get(_k, 0) if perm is not None else 0
+                n = min(n, getattr(g, "_ability_x", 0) or n)   # "remove any number": X lo elige quien activa
                 if n <= 0:
                     return
-                perm.counters[_k] = 0
+                perm.counters[_k] -= n
                 g.log(f"{c.name} quita {n} contador(es) de {_k}")
                 # "Add {W} or {U} for each … counter removed": cada uno de esos colores
                 _add_mana_any(g, c, n, one_color=False, allowed=_cols, src_name=perm.name)
             out.append({"cost": parse_cost(mana_cost_to_str(_smana)) if _smana else parse_cost("0"),
                         "tap": _stap, "sacrifice_self": False, "sacrifice_other": None, "pay_life": 0,
                         "discard": 0, "label": _short_label(body), "effect": _st_eff,
-                        "target_spec": None, "target_count": 1, "is_copy_ability": False, "mana_ab": True})
+                        "target_spec": None, "target_count": 1, "is_copy_ability": False, "mana_ab": True,
+                        "x_free": (lambda g, pm, _k=mst.group(2).lower(): pm.counters.get(_k, 0))})
             continue
         # el coste puede tener varias cláusulas separadas por comas: maná ({..}),
         # girar ({T}) y costes adicionales que sí modelamos (sacrificar esta misma
@@ -2142,7 +2144,7 @@ def _parse_activated_core0(oracle: str, name: str = ""):
                         "discard": discard, "label": _short_label(body),
                         "effect": (lambda g, c, perm, tg, _e=eff: _e(g, c, tg)),
                         "target_spec": None, "target_count": 1,
-                        "is_copy_ability": False,
+                        "is_copy_ability": False, "mana_ability": True,      # 605: sin pila (sus disparos sí)
                         "mana_ab": bool(_nontap and not (sac_other or pay_life or discard))})
             continue
         # habilidad {X}: "{X}: ~ deals X damage to <objetivo>" (Crypt Rats, Fireball,
@@ -6719,52 +6721,10 @@ def _human_pick_color(game, ctrl, prompt, fn, exclude=(), suggest=None):
         lambda: fn(cols[0]))
 
 
-_MANA_ES = {"W": "blanco", "U": "azul", "B": "negro", "R": "rojo", "G": "verde", "C": "incoloro"}
-
-
 def _add_mana_any(game, ctrl, n, one_color=False, allowed="WUBRG", only=None, keep_eot=False, src_name=""):
     """'Add N mana of any (one) color' / 'in any combination of colors' a la reserva
-    flotante real: el HUMANO elige los colores (pending_choice: todo de un color o de a
-    uno); el bot, lo que necesita su mano (Player.choose_mana_colors)."""
-    n = max(0, int(n or 0))
-    if n <= 0 or ctrl is None:
-        return
-    allowed = [c for c in allowed if c in _MANA_ES] or ["C"]
-
-    def put(cols):
-        txt = ctrl.add_mana(list(cols), game, only=only, keep_eot=keep_eot, src=src_name)
-        if txt:
-            game.log(f"{ctrl.name} agrega {txt}" + (f" ({src_name})" if src_name else ""))
-    sug = ctrl.choose_mana_colors(n, allowed, one_color)
-    hu = getattr(game, "interactive_human", None)
-    if hu is None or ctrl is not hu or len(allowed) == 1:
-        put(sug)
-        return
-    order = list(dict.fromkeys([sug[0]] + allowed))
-    lbl = f"{src_name}: " if src_name else ""
-    if one_color:
-        opts = [(f"{n}× {_MANA_ES[c]}" + (" (sugerido)" if c == sug[0] else ""), c) for c in order]
-        _route_choice(game, ctrl, lambda: _human_target_choice(
-            game, ctrl, "mana", f"{lbl}elegí el color de {n} maná", opts, lambda c: put([c] * n)),
-            lambda: put(sug))
-        return
-
-    def step(k, acc):
-        if k <= 0:
-            put(acc)
-            return
-        opts = []
-        if not acc:
-            opts.append(("Sugerido: " + "".join("{%s}" % c for c in sug), ("sug", None)))
-        opts += [(f"{'Todo lo que falta' if acc else 'Todo'} ({k}) {_MANA_ES[c]}", ("all", c)) for c in order]
-        if k > 1:
-            opts += [(f"1 {_MANA_ES[c]}", ("one", c)) for c in order]
-        have = "".join("{%s}" % c for c in acc) or "nada"
-        _human_target_choice(
-            game, ctrl, "mana", f"{lbl}elegí {n} maná en cualquier combinación de colores (llevás {have}, faltan {k})",
-            opts, lambda o: put(sug) if o[0] == "sug" else
-            step(k - (k if o[0] == "all" else 1), acc + [o[1]] * (k if o[0] == "all" else 1)))
-    _route_choice(game, ctrl, lambda: step(n, []), lambda: put(sug))
+    flotante real (Game.add_mana_any: el humano elige, el bot según su mano)."""
+    game.add_mana_any(ctrl, n, allowed=allowed, one_color=one_color, only=only, keep_eot=keep_eot, src=src_name)
 
 
 def _mana_add_spec(seg):
@@ -19170,8 +19130,8 @@ def _wire_b32(card, data, name, types):
     if "whenever an opponent activates an ability of an artifact, creature, or land on the battlefield, if it isn't a " \
        "mana ability, ~ deals 2 damage to that player" in t:
         def _hm(g, perm, activator=None, subject=None, **kw):
-            if activator is None or subject is None or activator is perm.controller:
-                return
+            if activator is None or subject is None or activator is perm.controller or kw.get("mana_ability"):
+                return                               # "if it isn't a mana ability"
             if subject.is_creature() or subject.card.is_land() or "artifact" in subject.card.types:
                 g.deal_damage(perm, activator, 2)
         _add_trig("opp_activated", _hm)
