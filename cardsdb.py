@@ -1556,6 +1556,9 @@ def _fragment_effect(seg: str):
         def investigate(game, ctrl, targets, _n=ninv or 1):
             for _ in range(_n):
                 cards.make_resource_token(game, ctrl, "Clue")
+                _iv = getattr(ctrl, "_inv_count", None)
+                ctrl._inv_count = (game.turn, (_iv[1] if _iv and _iv[0] == game.turn else 0) + 1)
+                game.emit("investigated", player=ctrl, nth=ctrl._inv_count[1])   # "whenever you investigate"
             game.log(f"{ctrl.name} investiga: {_n} ficha(s) Pista")
         return investigate, None, 1
     # Bolster N: N contadores +1/+1 en la criatura propia de MENOR resistencia.
@@ -6092,6 +6095,7 @@ def _devotion(p, cols):
         for pp in (getattr(pm.card.cost, "pips", None) or ()):
             if set(str(pp).upper()) & cols:
                 n += 1
+        n += getattr(pm.card, "devotion_bonus", 0) or 0     # Altar of the Pantheon
     return n
 
 
@@ -9072,6 +9076,8 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
             who = min(opps, key=lambda o: o.life)
         if _df and _dn:
             ctrl.draw(_dn, game)
+        if _gy and not _fs:                   # Enhanced Surveillance: "look at an additional two cards"
+            _n += sum(getattr(pm.card, "surveil_extra", 0) or 0 for pm in ctrl.battlefield if not pm.abilities_off())
         looked = []
         for _ in range(_n):
             if who.library:
@@ -9095,7 +9101,7 @@ def _scry_surveil_effect(n, to_graveyard, draw_n=0, draw_first=False, fateseal=F
             if (not _df) and _dn:
                 ctrl.draw(_dn, game)
             if not _fs:                           # "whenever you scry / surveil"
-                game.emit(kind, player=ctrl)
+                game.emit(kind, player=ctrl, looked=len(looked))
 
         def _apply(choice):
             c = looked[st["i"]]
@@ -9231,7 +9237,10 @@ def _search_library_effect(keep_pred, to_battlefield=False, allow_none=True,
                for o in game.opponents(ctrl) for pm in o.battlefield):
             game.log(f"{ctrl.name} no puede buscar en bibliotecas (Stranglehold)")
             return
-        cands = [c for c in ctrl.library if keep_pred(c)]
+        if hasattr(game, "search_allowed") and not game.search_allowed(ctrl):
+            return
+        _win = game.search_window(ctrl) if hasattr(game, "search_window") else None
+        cands = [c for c in (ctrl.library[-_win:] if _win else ctrl.library) if keep_pred(c)]
         if not cands:
             game.log(f"{ctrl.name} busca en su biblioteca pero no encuentra {label}")
             game.rng.shuffle(ctrl.library)
@@ -22973,17 +22982,20 @@ def _build_card_from_data_impl(data: dict) -> Card:
                 if n >= _mx:
                     game.to_graveyard(perm, "saga completa")
 
+            # read ahead: el humano elige el capítulo inicial (los saltados no
+            # disparan); el bot empieza en el I
+            def _ra_etb(g, ctrl, perm, _run=_saga_run, _mx=_maxch):
+                _human_target_choice(g, ctrl, "etb_target", f"Read ahead: capítulo inicial de {perm.name}",
+                                     [(f"Capítulo {n}", n) for n in range(1, _mx + 1)],
+                                     lambda n, _p=perm, _c=ctrl: _run(g, _c, _p, n))
             if re.search(r"(?im)^read ahead\b", data.get("oracle_text", "") or ""):
-                # read ahead: el humano elige el capítulo inicial (los saltados no
-                # disparan); el bot empieza en el I
-                def _ra_etb(g, ctrl, perm, _run=_saga_run, _mx=_maxch):
-                    _human_target_choice(g, ctrl, "etb_target", f"Read ahead: capítulo inicial de {perm.name}",
-                                         [(f"Capítulo {n}", n) for n in range(1, _mx + 1)],
-                                         lambda n, _p=perm, _c=ctrl: _run(g, _c, _p, n))
                 card.on_etb = _ra_etb
                 card.read_ahead = True
             else:
-                card.on_etb = (lambda g, ctrl, perm, _run=_saga_run: _run(g, ctrl, perm, 1))
+                # "Sagas you control have read ahead" (Barbara Wright): `grant_read_ahead`
+                card.on_etb = (lambda g, ctrl, perm, _run=_saga_run, _ra=_ra_etb: _ra(g, ctrl, perm) if any(
+                    getattr(x.card, "grant_read_ahead", False) and not x.abilities_off() for x in ctrl.battlefield)
+                    else _run(g, ctrl, perm, 1))
 
             def _saga_upkeep(game, perm, _run=_saga_run, **_kw):
                 _run(game, perm.controller, perm, perm.counters.get("lore", 0) + 1)

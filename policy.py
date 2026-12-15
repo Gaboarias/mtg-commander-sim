@@ -28,7 +28,9 @@ class _BlockUses:
         self.n = {}
 
     def free(self, b):
-        cap = 1 + (getattr(b.card, "extra_blocks", 0) or 0)
+        g = getattr(b, "game", None)
+        cap = 1 + (g.extra_blocks_of(b) if g is not None and hasattr(g, "extra_blocks_of")
+                   else (getattr(b.card, "extra_blocks", 0) or 0))
         return self.n.get(b.uid, 0) < cap
 
     def add(self, b):
@@ -385,7 +387,8 @@ class Policy:
             if card not in me.hand:
                 continue
             if (getattr(card, "morph_cost", None) is None
-                    and getattr(card, "disguise_cost", None) is None):
+                    and getattr(card, "disguise_cost", None) is None
+                    and getattr(card, "morph_alt", None) is None):
                 continue
             if card.cost is not None and me.can_pay(game.effective_cost(me, card)):
                 continue          # se lanza normal (ya lo intentó el bucle)
@@ -1278,7 +1281,8 @@ class Policy:
         # y solo la expone a morir.
         _fa = any(getattr(pm.card, "forced_attack", None) == "all" or (
             getattr(pm.card, "forced_attack", None) == "opp" and pl is not me) or (
-            getattr(pm.card, "forced_attack", None) == "own" and pl is me)
+            getattr(pm.card, "forced_attack", None) == "own" and pl is me) or (
+            getattr(pm.card, "forced_attack", None) == "enchanted" and getattr(pm, "enchanting_player", None) is me)
             for pl in game.players for pm in pl.battlefield)
         forced = [p for p in me.creatures() if p.can_attack()
                   and (p.goaded or p.must_attack or _fa

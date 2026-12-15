@@ -1215,6 +1215,16 @@ class InteractiveGame:
         if ks and len(g._sacrifice_candidates(p, ks[1], ks[0])) >= ks[0]:
             qs.append(("kicker", "opt_cost", f"¿Kicker de {card.name}: sacrificar {ks[0]} {ks[1]}(s)?",
                        [("Sí, sacrificar", True), ("No", False)]))
+        ktp = getattr(card, "_kicker_tap", None)
+        if ktp and sum(1 for pm in p.battlefield if not pm.tapped and ktp[1](pm)) >= ktp[0]:
+            qs.append(("kicker", "opt_cost", f"¿Kicker de {card.name}: girar {ktp[2]}?",
+                       [("Sí, girar", True), ("No", False)]))
+        rtp = getattr(card, "_replicate_tap", None)
+        if rtp:
+            _nrt = sum(1 for pm in p.battlefield if not pm.tapped and rtp(pm))
+            if _nrt:
+                qs.append(("replicate", "amount", f"¿Cuántas veces replicás {card.name}? (girás una criatura por copia)",
+                           [(f"{k} vez/veces" if k else "Ninguna", k) for k in range(0, _nrt + 1)]))
         bb = getattr(card, "_buyback_cost", 0) or 0
         if bb and p.can_pay(Cost(gen0 + bb, base.pips)):
             qs.append(("buyback", "opt_cost", f"¿Pagar buyback ({{{bb}}} más)? La carta vuelve a tu mano.",
@@ -1225,7 +1235,7 @@ class InteractiveGame:
             if pool:
                 qs.append(("bargain", "opt_cost", f"¿Bargain para {card.name}? (sacrificar un artefacto, encantamiento o ficha)",
                            [("No hacer bargain", None)] + [(f"Sacrificar {self._pm_label(pm)}", pm) for pm in pool]))
-        cas = getattr(card, "casualty", 0)
+        cas = g.casualty_of(p, card) if hasattr(g, "casualty_of") else getattr(card, "casualty", 0)
         if cas:
             pool = [pm for pm in p.creatures() if pm.power >= cas and not p.is_commander(pm.card)]
             if pool:
@@ -1588,7 +1598,8 @@ class InteractiveGame:
                             "target_count": 1, "targets": [], "modes": [], "mode_pick": 1})
                 # Morph / Megamorph / Disguise: lanzarla boca abajo por {3}.
                 _fk = ("disguise" if getattr(c, "disguise_cost", None) is not None
-                       else "morph" if getattr(c, "morph_cost", None) is not None else None)
+                       else "morph" if (getattr(c, "morph_cost", None) is not None
+                                        or getattr(c, "morph_alt", None) is not None) else None)
                 if _fk and p.can_pay(Cost(3, ())):
                     casts.append({
                         "i": i, "name": f"{c.name} (boca abajo, {_fk})", "zone": "face_down",
@@ -2067,8 +2078,9 @@ class InteractiveGame:
         out = []
         for pm in me.battlefield:
             for j, ab in enumerate(getattr(pm.card, "activated_abilities", ()) or ()):
-                if ab.get("sorcery_speed"):        # a velocidad de conjuro: no en combate
-                    continue
+                if ab.get("sorcery_speed") and not (str(ab.get("label", "")).startswith("Equipar")
+                                                    and self.g.instant_equip(me)):
+                    continue                       # a velocidad de conjuro: no en combate
                 if ab.get("tap") and (pm.tapped or _sick(pm)):
                     continue
                 if not me.can_pay(ab.get("cost"), exclude={pm} if ab.get("tap") else None):
