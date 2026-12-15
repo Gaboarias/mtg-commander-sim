@@ -1590,7 +1590,7 @@ class InteractiveGame:
                 if c.is_land():
                     if p.lands_played < self.g.land_limit(p):
                         lands.append({"i": i, "name": c.name})
-                elif c.cost is not None and p.can_pay(self.g.effective_cost(p, c)):
+                elif c.cost is not None and p.can_pay_for(self.g.effective_cost(p, c), c):
                     tgts = self._targets_for(c)
                     entry = {"i": i, "name": c.name, "zone": "hand",
                              "cost": _cost_str(c),
@@ -1803,7 +1803,8 @@ class InteractiveGame:
                     reason = "girada"
                 elif ab.get("tap") and _sick(pm):
                     reason = "recién invocada"
-                elif not p.can_pay(ab.get("cost"), exclude={pm} if ab.get("tap") else None):
+                elif not p.can_pay_for(ab.get("cost"), pm, ab.get("spend_as_any"),
+                                       exclude={pm} if ab.get("tap") else None):
                     reason = "sin maná"
                 elif not self.g.ability_allowed(pm, i, ab):
                     reason = ("ya usada" if ab.get("once") or ab.get("once_turn")
@@ -1875,6 +1876,7 @@ class InteractiveGame:
                 "can_undo": self.can_undo(),
                 "can_end": self._my_turn(),
                 "mana": p.available_mana(),
+                "mana_pool": p.pool_str(),       # maná flotante en la reserva ("{B}{B}{R}")
                 "mana_sources": len(p.mana_sources())}
 
     def activate_ability(self, uid, index=0, target_uids=None, x=None):

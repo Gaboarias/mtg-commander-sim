@@ -1150,8 +1150,7 @@ def _cascade_next_spell(g, pl, label):
 def _bigger_inside(card, data, text, m):
     def _eff_(g, ctrl, perm, targets):
         def _go(pl):
-            pl.mana_pool += 2
-            g.log(f"{pl.name} agrega dos manás de un color ({perm.name})")
+            _cdb()._add_mana_any(g, pl, 2, one_color=True, src_name=perm.name)
             _cascade_next_spell(g, pl, "Bigger on the Inside")
         _cdb()._pick_player(g, ctrl, _go, include_self=True, bot=lambda cands: ctrl)
     ab = {"cost": Cost(0, ()), "tap": True, "label": "Un jugador agrega dos manás; su próximo hechizo tiene cascada",
@@ -1254,8 +1253,8 @@ def _blinkmoth_urn(card, data, text, m):
             return
         n = sum(1 for pm in active.battlefield if "artifact" in pm.card.types)
         if n:
-            active.mana_pool += n
-            g.log(f"{perm.name}: {active.name} agrega {n} maná incoloro")
+            txt = active.add_mana("C" * n, g)
+            g.log(f"{perm.name}: {active.name} agrega {txt}")
     _add_trig(card, "each_main1", _m1)
 
 
@@ -1361,7 +1360,7 @@ def _boltbender(card, data, text, m):
 def _bone_miser(card, data, text, m):
     def _disc(g, perm, player=None, card=None, **kw):
         if player is perm.controller and card is not None and card.is_land():
-            perm.controller.mana_pool += 2
+            perm.controller.add_mana("BB", g)
             g.log(f"{perm.name}: {player.name} agrega {{B}}{{B}}")
     _add_trig(card, "discarded", _disc)
 
@@ -1640,8 +1639,8 @@ def _carpet(card, data, text, m):
             if x <= 0:
                 return
             perm._carpet_turn = g.turn
-            ctrl.mana_pool += x
-            g.log(f"{perm.name}: {ctrl.name} agrega {x} maná ({o.name} controla {x} Islas)")
+            g.log(f"{perm.name}: {o.name} controla {x} Islas")
+            _cdb()._add_mana_any(g, ctrl, x, one_color=True, src_name=perm.name)
         _cdb()._pick_player(g, ctrl, _go, include_self=False,
                             bot=lambda cands: max(cands, key=lambda o: sum(
                                 1 for pm in o.battlefield if pm.card.is_land() and pm.has_subtype("island"))))
@@ -3074,6 +3073,7 @@ def _firewake(card, data, text, m):
       "abilities of elemental sources.")
 def _flamebraider(card, data, text, m):
     card.produces = lambda perm, pl: {"W": 2, "U": 2, "B": 2, "R": 2, "G": 2}
+    card.mana_any_combo = True          # "two mana in any combination of colors"
 
     def _ok(x):
         c = getattr(x, "card", x)
@@ -3429,12 +3429,9 @@ def _grav_shift(card, data, text, m):
 
 def _blue_any(ab):
     """'You may spend blue mana as though it were mana of any color to activate those
-    abilities': cada símbolo de color pasa a híbrido con azul."""
-    c = ab.get("cost")
-    if c is None or not c.pips:
-        return ab
-    pips = tuple(p if (p == "U" or "/" in str(p) or str(p) not in "WBRG") else f"{p}/U" for p in c.pips)
-    return dict(ab, cost=Cost(c.generic, pips))
+    abilities': el coste queda igual; al pagarlo el motor deja que el maná azul (de
+    tierras o flotante) pague cualquier símbolo de color (`spend_as_any`)."""
+    return dict(ab, spend_as_any="U")
 
 
 @line("aberrant tinkering — when this creature enters and at the beginning of your upkeep, each horror you control "
@@ -4283,9 +4280,10 @@ def _klauth(card, data, text, m):
         ctrl = perm.controller
         x = sum(max(0, a.power) for a in (getattr(g, "_cur_declared", None) or getattr(g, "_last_declared", None) or ())
                 if a.controller is ctrl and a.attacking is not None)
-        if x > 0:
-            ctrl.spell_pool = (ctrl.__dict__.get("spell_pool", 0) or 0) + x
-            g.log(f"{perm.name}: {ctrl.name} agrega {x} maná (solo para lanzar hechizos)")
+        if x > 0:   # solo para lanzar hechizos; no se pierde hasta el fin del turno
+            from engine import Card as _Card
+            _cdb()._add_mana_any(g, ctrl, x, one_color=False, only=lambda o: isinstance(o, _Card), keep_eot=True,
+                                 src_name=perm.name)
     _add_trig(card, "attacks", _att)
 
 
@@ -4636,7 +4634,7 @@ def _mage_slayer(card, data, text, m):
 def _magus_vineyard(card, data, text, m):
     def _m1(g, perm, active=None, **kw):
         if active is not None and not active.lost:
-            active.mana_pool += 2
+            active.add_mana("GG", g)
             g.log(f"{perm.name}: {active.name} agrega {{G}}{{G}}")
     _add_trig(card, "each_main1", _m1)
 

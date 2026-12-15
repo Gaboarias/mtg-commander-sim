@@ -71,7 +71,7 @@ type Legal = {
   gy_abilities?: { i: number; index: number; name: string; label: string; cost: string; playable: boolean }[];
   attack_targets: { index: number; name: string; life: number; pw_uid?: number }[];
   can_attack: boolean; can_end: boolean; can_undo?: boolean;
-  mana?: number; mana_sources?: number;
+  mana?: number; mana_sources?: number; mana_pool?: string;
 };
 type CardInfo = { art?: string; type?: string; oracle?: string };
 type Inspect = {
@@ -1544,6 +1544,7 @@ export default function Play() {
                     <span className="mana-pool" title="maná disponible (fuentes sin girar)">
                       <Icon name="sparkles" size={13} /> {legal.mana} maná
                       <span className="muted"> · {legal.mana_sources} fuentes</span>
+                      {legal.mana_pool && <span title="maná flotante en tu reserva (se pierde al terminar el paso o la fase)"> · flotante {legal.mana_pool}</span>}
                     </span>
                   )}
                   {!myTurn && <span className="muted dock-wait">{state.phase === "over" ? "Partida terminada" : `Esperando a ${state.players[state.active]?.name}…`}</span>}

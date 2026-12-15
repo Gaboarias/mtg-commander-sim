@@ -18,6 +18,17 @@ from __future__ import annotations
 
 from engine import Cost
 
+
+def _ritual_yield(game, me, card):
+    """Maná que deja un instantáneo/conjuro ritual ("Add {B}{B}{B}"), o None."""
+    if not ({"instant", "sorcery"} & set(getattr(card, "types", ()) or ())):
+        return None
+    y = getattr(getattr(card, "on_cast_resolve", None), "_mana_yield", None)
+    if y is None:
+        return None
+    return y(game, me) if callable(y) else y
+
+
 LEVELS = ("novato", "intermedio", "avanzado", "experto")
 
 
@@ -155,6 +166,11 @@ class Policy:
         if adv and not second and self.tune.get("ramp_first", True):
             self._cast_ramp_first(game, me)
 
+        # 2b) ritual (Dark Ritual, Seething Song…): solo si su maná flotante habilita
+        # algo que hoy no se puede pagar (el maná se pierde al terminar la fase)
+        if not nov:
+            self._ritual_for(game, me)
+
         # 3) comandante (y el compañero, si conviene traerlo a la mano)
         self._maybe_cast_commander(game, me)
         if (not second and getattr(me, "companion", None) is not None
@@ -185,6 +201,9 @@ class Policy:
                 continue
             if card.is_land():
                 continue
+            _ry = _ritual_yield(game, me, card)
+            if _ry is not None and _ry > (card.cost.cmc if card.cost else 0):
+                continue                # los rituales solo se lanzan para habilitar algo (_ritual_for)
             # Overload / Plot / Warp / Prototype / Emerge (batch 2)
             if not nov and self._alt_cast(game, me, card):
                 continue
@@ -277,7 +296,7 @@ class Policy:
             cmc = eff.cmc if eff else 0
             if reserve and me.available_mana() - cmc < reserve:
                 continue
-            if me.can_pay(eff):
+            if me.can_pay_for(eff, card) or self._float_mana_for(game, me, eff, card):
                 game.cast(me, card, targets=targets, chosen_modes=chosen_modes)
 
         # 4b) morph/disguise: lo que no pude pagar entero lo juego boca abajo por {3}
@@ -514,8 +533,8 @@ class Policy:
             if done is not None and perm.uid in done:
                 continue
             for j, ab in enumerate(getattr(perm.card, "activated_abilities", ()) or ()):
-                if ab.get("mana_ab") or ab.get("bot_skip"):
-                    continue            # maná flotante sin destino / habilidad de azar que el bot no usa suelta
+                if ab.get("mana_ab") or ab.get("mana_ability") or ab.get("bot_skip"):
+                    continue            # maná flotante sin destino (se usa al pagar: _float_mana_for) / azar
                 if ab.get("ai") is not None and not ab["ai"](game, me, perm):
                     continue            # la habilidad dice cuándo le conviene al bot
                 if ab.get("can") is not None and not ab["can"](game, perm):
@@ -552,7 +571,7 @@ class Policy:
                     continue
                 if ab.get("ai_if") is not None and not ab["ai_if"](game, perm):
                     continue            # heurística propia de la habilidad: no vale la pena ahora
-                if not me.can_pay(ab.get("cost")):
+                if not me.can_pay_for(ab.get("cost"), perm, ab.get("spend_as_any")):
                     continue
                 # costes adicionales agresivos: se pagan solo cuando conviene, para
                 # que el bot USE altares/aristócratas/loot sin autolesionarse.
@@ -892,7 +911,7 @@ class Policy:
         if not any(c is cmd for c in me.command) or cmd.cost is None:
             return
         pay_cost = Cost(generic=cmd.cost.generic + me.tax_for(cmd), pips=cmd.cost.pips)
-        if not me.can_pay(pay_cost):
+        if not me.can_pay_for(pay_cost, cmd) and not self._float_mana_for(game, me, pay_cost, cmd):
             return
         # comandantes que QUIEREN otra criatura en mesa para rendir (p. ej. Omo, que
         # al entrar pone un contador 'everything' en una criatura objetivo, u otros
@@ -904,6 +923,66 @@ class Policy:
             if not others and game.turn < 7:
                 return
         game.cast(me, cmd, from_command=True)
+
+    def _ritual_for(self, game, me):
+        """Lanza un ritual si el maná que deja permite lanzar un hechizo (o el
+        comandante) que ahora no se puede pagar; los colores apuntan a ese coste."""
+        for rit in [c for c in me.hand if _ritual_yield(game, me, c) is not None]:
+            if rit not in me.hand or rit.cost is None:
+                continue
+            rc = game.effective_cost(me, rit)
+            gain = (_ritual_yield(game, me, rit) or 0) - rc.cmc
+            if gain <= 0 or not me.can_pay_for(rc, rit):
+                continue
+            room = me.available_mana() + gain
+            wants = [(c, game.effective_cost(me, c)) for c in me.hand
+                     if c is not rit and not c.is_land() and c.cost is not None and _ritual_yield(game, me, c) is None
+                     and game.aura_has_host(me, c) and self.score(game, me, c) > 0]
+            wants += [(c, Cost(c.cost.generic + me.tax_for(c), c.cost.pips)) for c in me.command
+                      if me.is_commander(c) and c.cost is not None
+                      and not any(pm.card is c for pm in me.battlefield)]
+            wants = [(c, k) for c, k in wants if k.cmc <= room and not me.can_pay_for(k, c)]
+            if not wants:
+                continue
+            tgt, tcost = max(wants, key=lambda w: (w[1].cmc, self.score(game, me, w[0]) if w[0] in me.hand else 9))
+            me._mana_want = tcost
+            try:
+                if not game.cast(me, rit):
+                    continue
+                game.resolve_stack()
+            finally:
+                me._mana_want = None
+            return
+
+    def _float_mana_for(self, game, me, cost, obj=None) -> bool:
+        """No alcanza para `cost`: activar una habilidad de maná que deja maná flotante
+        (Selvala: "{G}, {T}: Add X mana…", con `mana_yield`) si con eso alcanza.
+        Los colores los elige Player.choose_mana_colors mirando este coste."""
+        if cost is None:
+            return False
+        for perm in list(me.battlefield):
+            for j, ab in enumerate(getattr(perm.card, "activated_abilities", ()) or ()):
+                if not (ab.get("mana_ab") or ab.get("mana_ability")) or ab.get("mana_yield") is None:
+                    continue
+                if ab.get("tap") and (perm.tapped or (perm.is_creature() and perm.summoning_sick
+                                                       and not perm.has("haste"))):
+                    continue
+                acost = ab.get("cost")
+                y = ab["mana_yield"](game, perm) or 0
+                lost = (max((me.produced(perm) or {0: 0}).values()) if ab.get("tap") and perm in me.mana_sources()
+                        else 0)
+                if y <= (acost.cmc if acost else 0) + lost or not me.can_pay(acost, exclude={perm}):
+                    continue
+                if me.available_mana() - (acost.cmc if acost else 0) - lost + y < cost.cmc:
+                    continue
+                me._mana_want = cost
+                try:
+                    ok = game.activate_ability(perm, j)
+                finally:
+                    me._mana_want = None
+                if ok and me.can_pay_for(cost, obj):
+                    return True
+        return False
 
     def _castable_spells(self, game, me):
         return [c for c in list(me.hand)

@@ -989,7 +989,7 @@ def _neheb(card, data, text, m):
                 game.discard_card(ctrl, c)
             n = len(sel)
             ctrl.draw(n, game)
-            ctrl.mana_pool += n            # maná flotante: se conserva hasta el fin del turno
+            ctrl.add_mana("R" * n, game, keep_eot=True)   # no se pierde hasta el fin del turno
             game.log(f"{perm.name}: {ctrl.name} descarta {n}, roba {n} y agrega {n} {{R}}")
         if _human(game, ctrl):
             cd._route_choice(game, ctrl, lambda: cd._multi_pick(
@@ -1478,9 +1478,8 @@ def _pendant_of_prosperity(card, data, text, m):
       "lose this mana as steps and phases end.")
 def _photon(card, data, text, m):
     def cb(game, perm, amount=0, **kw):
-        if amount > 0:
-            perm.controller.mana_pool += amount
-            game.log(f"{perm.name}: {perm.controller.name} agrega {amount} maná")
+        if amount > 0:   # de UN color; no se pierde hasta el fin del turno
+            cd._add_mana_any(game, perm.controller, amount, one_color=True, keep_eot=True, src_name=perm.name)
     _trig(card, "combat_damage_to_player", cb)
 
 
@@ -2424,12 +2423,13 @@ def _sehts_tiger(card, data, text, m):
 
 @line("{g}, {t}: add x mana in any combination of colors, where x is the greatest power among creatures you control.")
 def _selvala_mana(card, data, text, m):
+    def _x(game, perm):
+        return max((max(0, pm.power) for pm in perm.controller.creatures()), default=0)
+
     def eff(game, ctrl, perm, targets):
-        x = max((max(0, pm.power) for pm in ctrl.creatures()), default=0)
-        ctrl.mana_pool += x
-        game.log(f"{perm.name}: {ctrl.name} agrega {x} maná")
+        cd._add_mana_any(game, ctrl, _x(game, perm), one_color=False, src_name=perm.name)
     ab = {"cost": parse_cost("G"), "tap": True, "label": "Agregar X maná (mayor fuerza)", "effect": eff,
-          "target_spec": None, "target_count": 1, "mana_ability": True}
+          "target_spec": None, "target_count": 1, "mana_ability": True, "mana_yield": _x}
     card.activated_abilities = tuple(card.activated_abilities or ()) + (ab,)
     card.tags = set(card.tags) | {"ramp"}
 
@@ -2901,6 +2901,13 @@ def _smokebraider(card, data, text, m):
     card.produces = produces
     card._cond_mana = True
     card.mana_any_combo = True
+
+    def _only(x):                      # lo que sobra queda flotando con la misma restricción
+        if isinstance(x, Permanent):
+            return x.has_subtype("elemental")
+        return "elemental" in {s.lower() for s in getattr(x, "subtypes", ())} or bool(getattr(x, "changeling", False)) \
+            or "changeling" in (getattr(x, "keywords", None) or ())
+    card.mana_only_for = _only
     card.tags = set(card.tags) | {"ramp"}
 
 

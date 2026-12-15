@@ -1045,7 +1045,8 @@ def _mbaku_pump(card, data, text, m):
 
 @line("whenever you tap a land for mana while you're the monarch, add an additional one mana of any color.")
 def _regal_behemoth(card, data, text, m):
-    card.your_land_bonus_fn = lambda game, src: 1 if _is_monarch(game, src.controller) else 0
+    # una más DE CUALQUIER COLOR por tierra girada (no del color de la tierra)
+    card.your_land_bonus_any_fn = lambda game, src: 1 if _is_monarch(game, src.controller) else 0
 
 
 @line("sliver creatures you control have \"when this creature enters, slivers you control get +1/+1 until end of "
@@ -1501,7 +1502,7 @@ def _path_pyromancer(card, data, text, m):
         for c in list(ctrl.hand):
             ctrl.hand.remove(c)
             game.discard_card(ctrl, c)
-        ctrl.mana_pool += n
+        ctrl.add_mana("R" * n, game)
         game.log(f"{ctrl.name} descarta {n} carta(s) y agrega {{R}}×{n}")
         ctrl.draw(n + 1, game)
         if _o:

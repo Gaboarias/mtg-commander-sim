@@ -1837,7 +1837,7 @@ def _waste_not_mana(card, data, text, m):
     def cb(g, perm, player=None, card=None, **_kw):
         if player is None or player not in g.opponents(perm.controller) or card is None or not card.is_land():
             return
-        perm.controller.mana_pool += 2           # el motor modela el maná flotante como genérico
+        perm.controller.add_mana("BB", g)
         g.log(f"{perm.controller.name} agrega {{B}}{{B}} ({perm.name})")
     _add_trig(card, "opp_discarded", cb)
 
@@ -3150,6 +3150,7 @@ def _hazel(card, data, text, m):
         return {c: n for c in ("W", "U", "B", "R", "G")} if n else {}
     card.produces = prod
     card._cond_mana = True
+    card.mana_any_combo = True          # "X mana in any combination of colors"
 
     def fx(g, perm, amt):
         pl = perm.controller

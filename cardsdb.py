@@ -1960,13 +1960,15 @@ def _parse_activated_core0(oracle: str, name: str = ""):
             _stap = any(x.upper() == "T" for x in _ssy)
             _smana = "".join("{%s}" % x for x in _ssy if x.upper() != "T")
 
-            def _st_eff(g, c, perm, tg, _k=mst.group(2).lower()):
+            def _st_eff(g, c, perm, tg, _k=mst.group(2).lower(),
+                        _cols="".join(re.findall(r"\{([wubrgc])\}", mstb.group(0))).upper()):
                 n = perm.counters.get(_k, 0) if perm is not None else 0
                 if n <= 0:
                     return
                 perm.counters[_k] = 0
-                c.mana_pool += n
-                g.log(f"{c.name} quita {n} contador(es) de {_k} y agrega {n} maná")
+                g.log(f"{c.name} quita {n} contador(es) de {_k}")
+                # "Add {W} or {U} for each … counter removed": cada uno de esos colores
+                _add_mana_any(g, c, n, one_color=False, allowed=_cols, src_name=perm.name)
             out.append({"cost": parse_cost(mana_cost_to_str(_smana)) if _smana else parse_cost("0"),
                         "tap": _stap, "sacrifice_self": False, "sacrifice_other": None, "pay_life": 0,
                         "discard": 0, "label": _short_label(body), "effect": _st_eff,
@@ -2126,9 +2128,15 @@ def _parse_activated_core0(oracle: str, name: str = ""):
             if not amt:
                 mn = re.search(r"add (\w+) mana", body, re.I)
                 amt = _count_word(mn.group(1)) if mn else 1
-            eff = (lambda g, c, tg=None, _n=(amt or 1):
-                   (setattr(c, "mana_pool", c.mana_pool + _n),
-                    g.log(f"{c.name} agrega {_n} maná")))
+            _mspec = _mana_add_spec(re.split(r"[.;]", body.strip().lower())[0])
+            if _mspec is not None:      # maná de color real a la reserva flotante
+                eff = (lambda g, c, tg=None, _s=_mspec, _o=_spend_only(body):
+                       _mana_spec_add(g, c, _s, only=_o, src_name=getattr(getattr(g, "_trigger_source", None),
+                                                                          "name", "")))
+            else:
+                eff = (lambda g, c, tg=None, _n=(amt or 1):
+                       (setattr(c, "mana_pool", c.mana_pool + _n),
+                        g.log(f"{c.name} agrega {_n} maná")))
             out.append({"cost": cost, "tap": tap, "sacrifice_self": sac_self, "exile_self": exile_self, "rm_counter": rm_counter,
                         "sacrifice_other": sac_other, "pay_life": pay_life,
                         "discard": discard, "label": _short_label(body),
@@ -6711,6 +6719,124 @@ def _human_pick_color(game, ctrl, prompt, fn, exclude=(), suggest=None):
         lambda: fn(cols[0]))
 
 
+_MANA_ES = {"W": "blanco", "U": "azul", "B": "negro", "R": "rojo", "G": "verde", "C": "incoloro"}
+
+
+def _add_mana_any(game, ctrl, n, one_color=False, allowed="WUBRG", only=None, keep_eot=False, src_name=""):
+    """'Add N mana of any (one) color' / 'in any combination of colors' a la reserva
+    flotante real: el HUMANO elige los colores (pending_choice: todo de un color o de a
+    uno); el bot, lo que necesita su mano (Player.choose_mana_colors)."""
+    n = max(0, int(n or 0))
+    if n <= 0 or ctrl is None:
+        return
+    allowed = [c for c in allowed if c in _MANA_ES] or ["C"]
+
+    def put(cols):
+        txt = ctrl.add_mana(list(cols), game, only=only, keep_eot=keep_eot, src=src_name)
+        if txt:
+            game.log(f"{ctrl.name} agrega {txt}" + (f" ({src_name})" if src_name else ""))
+    sug = ctrl.choose_mana_colors(n, allowed, one_color)
+    hu = getattr(game, "interactive_human", None)
+    if hu is None or ctrl is not hu or len(allowed) == 1:
+        put(sug)
+        return
+    order = list(dict.fromkeys([sug[0]] + allowed))
+    lbl = f"{src_name}: " if src_name else ""
+    if one_color:
+        opts = [(f"{n}× {_MANA_ES[c]}" + (" (sugerido)" if c == sug[0] else ""), c) for c in order]
+        _route_choice(game, ctrl, lambda: _human_target_choice(
+            game, ctrl, "mana", f"{lbl}elegí el color de {n} maná", opts, lambda c: put([c] * n)),
+            lambda: put(sug))
+        return
+
+    def step(k, acc):
+        if k <= 0:
+            put(acc)
+            return
+        opts = []
+        if not acc:
+            opts.append(("Sugerido: " + "".join("{%s}" % c for c in sug), ("sug", None)))
+        opts += [(f"{'Todo lo que falta' if acc else 'Todo'} ({k}) {_MANA_ES[c]}", ("all", c)) for c in order]
+        if k > 1:
+            opts += [(f"1 {_MANA_ES[c]}", ("one", c)) for c in order]
+        have = "".join("{%s}" % c for c in acc) or "nada"
+        _human_target_choice(
+            game, ctrl, "mana", f"{lbl}elegí {n} maná en cualquier combinación de colores (llevás {have}, faltan {k})",
+            opts, lambda o: put(sug) if o[0] == "sug" else
+            step(k - (k if o[0] == "all" else 1), acc + [o[1]] * (k if o[0] == "all" else 1)))
+    _route_choice(game, ctrl, lambda: step(n, []), lambda: put(sug))
+
+
+def _mana_add_spec(seg):
+    """Lee el cuerpo de un "add …" (primera cláusula, en minúsculas):
+    ("fixed", "BBB") / ("any", n, one_color, allowed) / None si no se reconoce."""
+    seg = (seg or "").strip().rstrip(".").strip()
+    seg = re.sub(r"^add\s+", "", seg)
+    if re.fullmatch(r"(?:\{[wubrgc]\})+", seg):
+        return ("fixed", "".join(re.findall(r"\{([wubrgc])\}", seg)).upper())
+    mo = re.fullmatch(r"(\{[wubrgc]\})((?:, \{[wubrgc]\})*,? or \{[wubrgc]\})", seg)
+    if mo:
+        return ("any", 1, True, "".join(re.findall(r"\{([wubrgc])\}", seg)).upper())
+    mo = re.fullmatch(r"((?:\{[wubrgc]\})+) or ((?:\{[wubrgc]\})+)", seg)
+    if mo:
+        a = re.findall(r"\{([wubrgc])\}", mo.group(1))
+        b = re.findall(r"\{([wubrgc])\}", mo.group(2))
+        if len(a) == len(b) and len(set(a)) == 1 and len(set(b)) == 1:
+            return ("any", len(a), True, (a[0] + b[0]).upper())     # "{R}{R} or {G}{G}"
+        return None
+    mo = re.fullmatch(r"(\w+) \{([wubrgc])\}", seg)
+    if mo and _count_word(mo.group(1)):
+        return ("fixed", mo.group(2).upper() * _count_word(mo.group(1)))    # "add seven {R}"
+    mo = re.fullmatch(r"(\w+) mana of any (one )?color", seg)
+    if mo and _count_word(mo.group(1)):
+        return ("any", _count_word(mo.group(1)), bool(mo.group(2)) or _count_word(mo.group(1)) == 1, "WUBRG")
+    mo = re.fullmatch(r"(\w+) mana in any combination of colors", seg)
+    if mo and _count_word(mo.group(1)):
+        return ("any", _count_word(mo.group(1)), False, "WUBRG")
+    mo = re.fullmatch(r"(\w+) mana in any combination of ((?:\{[wubrgc]\}(?:,? and/or |, )?)+)", seg)
+    if mo and _count_word(mo.group(1)):
+        return ("any", _count_word(mo.group(1)), False, "".join(re.findall(r"\{([wubrgc])\}", mo.group(2))).upper())
+    return None
+
+
+def _spend_only(text):
+    """'Spend this mana only to cast <X> spells / … ' -> predicado sobre lo que se paga
+    (Card = hechizo, Permanent = habilidad) o None si no hay restricción reconocida."""
+    t = (text or "").lower()
+    m = re.search(r"spend this mana only to cast (?:([a-z ]+?) )?spells?(?: or activate abilities of ([a-z ]+?))?(?:[.,]|$)", t)
+    if not m:
+        return None
+    what = re.sub(r"^(?:an?|the) ", "", (m.group(1) or "").strip())
+    abil = (m.group(2) or "").strip()
+
+    def _has(obj, kind):
+        c = getattr(obj, "card", obj)
+        k = kind.rstrip("s")
+        if k in ("creature", "artifact", "enchantment", "instant", "sorcery", "planeswalker", "land"):
+            return k in getattr(c, "types", ())
+        return k in {x.lower() for x in getattr(c, "subtypes", ())} or bool(getattr(c, "changeling", False))
+
+    def ok(obj, _w=what, _a=abil):
+        if isinstance(obj, Card):
+            return True if _w in ("", "spells") else any(_has(obj, k) for k in re.split(r" or |, ", _w))
+        return bool(_a) and any(_has(obj, k.replace("sources", "").strip()) for k in re.split(r" or |, ", _a))
+    if what in ("", "spells"):
+        return lambda obj: isinstance(obj, Card)
+    return ok
+
+
+def _mana_spec_add(game, ctrl, spec, mult=1, only=None, keep_eot=False, src_name=""):
+    """Agrega a la reserva lo que dice un `_mana_add_spec` (× mult)."""
+    if spec is None or mult <= 0:
+        return
+    if spec[0] == "fixed":
+        txt = ctrl.add_mana(spec[1] * mult, game, only=only, keep_eot=keep_eot, src=src_name)
+        game.log(f"{ctrl.name} agrega {txt}" + (f" ({src_name})" if src_name else ""))
+    else:
+        _add_mana_any(game, ctrl, spec[1] * mult, one_color=spec[2], allowed=spec[3], only=only,
+                      keep_eot=keep_eot, src_name=src_name)
+
+
 def _human_any_target(game, ctrl, prompt, fn, perms=True, include_self=False, kinds=("creature", "planeswalker")):
     """'any target' / 'target player or planeswalker' para el HUMANO: rivales (y vos si
     corresponde) + permanentes de esos tipos. Devuelve False si no es el humano."""
@@ -7783,8 +7909,8 @@ def _pw_named_table():
                     ctrl.library.remove(c)
             game.rng.shuffle(ctrl.library)
             _to_impulse(game, ctrl, sel)
-            ctrl.mana_pool += 6
-            game.log(f"{ctrl.name} exilia {len(sel)} hechizos rojos (jugables este turno) y agrega RRRRRR")
+            ctrl.add_mana("RRRRRR", game)
+            game.log(f"{ctrl.name} exilia {len(sel)} hechizos rojos (jugables este turno) y agrega {{R}}x6")
         _multi_pick(game, ctrl, "Chandra: elegí qué instantáneos/conjuros rojos exiliar (los podés lanzar este turno)",
                     [(f"{c.name} ({'cementerio' if c in ctrl.graveyard else 'biblioteca'})", c) for c in pool], done)
     T["search your graveyard and library for any number of red instant and/or sorcery cards, exile them, then shuffle. you may cast them this turn. add six {r}"] = f
@@ -8331,7 +8457,7 @@ def _pw_named_table():
                 if c in ctrl.graveyard:
                     ctrl.graveyard.remove(c)
             _to_impulse(game, ctrl, sel)
-            ctrl.mana_pool += len(sel)
+            ctrl.add_mana("R" * len(sel), game)
             game.log(f"{ctrl.name} exilia {len(sel)} cartas de su cementerio (jugables este turno) y agrega {len(sel)} R")
         _multi_pick(game, ctrl, "Quintorius: elegí qué cartas de tu cementerio exiliar (las podés jugar este turno, +R por cada una)",
                     [(c.name, c) for c in ctrl.graveyard], done)
@@ -15931,6 +16057,53 @@ def _generic_amount_single_core(oracle: str):
         # solo la PRIMERA cláusula ("Add {B}{B}{B}." y no el "Threshold — Add
         # {B}x5 instead" que sigue: Cabal Ritual daba 8)
         seg = re.split(r"[.;]| instead", mr.group(1))[0]
+        _keep = "you don't lose this mana" in t
+        _only = _spend_only(t)
+        _then = re.fullmatch(r"(.+?), then add (.+)", seg.strip())
+        _base = _mana_add_spec(_then.group(1)) if _then else None
+        if _base is not None:
+            seg = _then.group(2)            # "Add {R}{R}, then add {R} for each …" (Rite of Flame)
+        mfe = re.fullmatch(r"(.+?) for each (.+)", seg.strip())
+        _spec = _mana_add_spec(mfe.group(1)) if mfe else None
+        _cnt = _each_count_fn(mfe.group(2)) if _spec is not None else None
+        if _spec is not None and _cnt is None:
+            _ph = re.sub(r"^(\w+?)(?:s)? ", r"\1s ", mfe.group(2), count=1)
+            _cnt = _count_fn("the number of " + _ph)    # "for each Goblin on the battlefield"
+        if _base is not None:
+            _bspec = _base
+            if _cnt is None or _spec is None:
+                _cnt, _spec = (lambda g, c: 0), ("fixed", "")
+            _c0 = _cnt
+
+            def _cnt(g, c, _c0=_c0):
+                return _c0(g, c)
+
+            def eff(game, ctrl, *_a, _b=_bspec, _s=_spec, _c=_cnt, _k=_keep, _o=_only):
+                _mana_spec_add(game, ctrl, _b, only=_o, keep_eot=_k)
+                if _s[1]:
+                    _mana_spec_add(game, ctrl, _s, mult=max(0, _c(game, ctrl)), only=_o, keep_eot=_k)
+            eff._mana_yield = (lambda g, c, _b=_bspec, _s=_spec, _c=_cnt: (
+                len(_b[1]) if _b[0] == "fixed" else _b[1]) + max(0, _c(g, c)) * (
+                len(_s[1]) if _s[0] == "fixed" else _s[1]))
+            return eff
+        _mt = re.fullmatch(r"tapped (land|creature|artifact)s? (your opponents control|you control)",
+                           mfe.group(2)) if _spec is not None and _cnt is None else None
+        if _mt:
+            _cnt = (lambda g, c, _k=_mt.group(1), _w=_mt.group(2): sum(
+                1 for pl in (g.opponents(c) if _w.startswith("your opp") else [c]) for pm in pl.battlefield
+                if pm.tapped and (pm.card.is_land() if _k == "land" else _k in pm.card.types)))
+        if _cnt is not None:            # "add {R} for each …" (Mana Geyser)
+            def eff(game, ctrl, *_a, _s=_spec, _c=_cnt, _k=_keep, _o=_only):
+                _mana_spec_add(game, ctrl, _s, mult=max(0, _c(game, ctrl)), only=_o, keep_eot=_k)
+            eff._mana_yield = (lambda g, c, _s=_spec, _c=_cnt: max(0, _c(g, c)) * (
+                len(_s[1]) if _s[0] == "fixed" else _s[1]))
+            return eff
+        _spec = _mana_add_spec(seg)
+        if _spec is not None:           # maná de color real a la reserva flotante
+            def eff(game, ctrl, *_a, _s=_spec, _k=_keep, _o=_only):
+                _mana_spec_add(game, ctrl, _s, only=_o, keep_eot=_k)
+            eff._mana_yield = len(_spec[1]) if _spec[0] == "fixed" else _spec[1]   # el bot sabe cuánto da
+            return eff
         syms = len(re.findall(r"\{[wubrgc]\}", seg))
         if not syms:
             mn = re.search(r"add (\w+) mana", t)
@@ -19389,9 +19562,7 @@ def _wire_b33(card, data, name, types):
                 return
             if card.is_creature():
                 cards.make_token(g, perm.controller, "Zombie", 2, 2, subtypes=("Zombie",))
-            elif card.is_land() and "whenever you discard a land card, add {b}{b}" in t:
-                perm.controller.mana_pool += 2
-                g.log(f"{perm.controller.name} agrega {{B}}{{B}} ({perm.name})")
+            # "whenever you discard a land card, add {B}{B}": línea propia en fx_e (antes sumaba dos veces)
         _add_trig("discarded", _bm)
 
     # Archfiend of Spite
@@ -21605,19 +21776,6 @@ def _wire_jace(card, data, name, types):
             g.log(f"{perm.name}: revela {len(rest) + (1 if hit else 0)}; " + (f"{hit.name} entra al campo" if hit else
                                                                               "sin criaturas"))
         _add_trig("landfall", _ni, replace=True)
-
-    # --- Omnath, Locus of the Void
-    if name == "Omnath, Locus of the Void":
-        card.keep_mana = True
-        _psm = card.static_mod
-
-        def _om(src, tgt, _p=_psm):
-            d = _p(src, tgt) if _p else None
-            if src is tgt:
-                n = max(0, getattr(src.controller, "mana_pool", 0) or 0)
-                d = ((d[0] if d else 0) + n, (d[1] if d else 0) + n)
-            return d
-        card.static_mod = _om
 
     # --- Ob Nixilis, the Ascended: ángel si ganaste vida este turno
     if "at the beginning of each end step, if you gained life this turn, create a 4/4 white angel creature token " \
