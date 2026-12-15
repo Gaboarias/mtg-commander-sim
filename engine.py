@@ -426,12 +426,37 @@ class Permanent:
     @tapped.setter
     def tapped(self, v):
         old = self.__dict__.get("_tapped", False)
-        self.__dict__["_tapped"] = bool(v)
         g = self.__dict__.get("game")
+        _live = g is not None and self in getattr(self.controller, "battlefield", ())
+        if old and not v and _live and self.counters.get("stun", 0) > 0:
+            # 122.1d: si un permanente con contador de aturdimiento fuera a enderezarse, en su
+            # lugar se le quita uno (en CUALQUIER enderezar). Si no se pueden quitar
+            # ("stun counters can't be removed"), sigue girado.
+            if not g.stun_locked(self):
+                self.counters["stun"] -= 1
+            return
+        self.__dict__["_tapped"] = bool(v)
         if v and not old and g is not None and g.__dict__.get("_any_tap_watch") and g.listens("perm_tapped"):
             # "whenever a creature an opponent controls becomes tapped" (Rhoda): cualquier giro
             g.emit("perm_tapped", player=self.controller, perm=self,
                    declaring=bool(g.__dict__.get("_declaring_attack")))
+        if old and not v and _live:
+            # "whenever ~ becomes untapped": cualquier enderezar, no solo el paso de enderezar
+            _us = g.__dict__.get("_in_untap_step")
+            g._push_self_trigger(self, "untapped", "se endereza (inspired)",
+                                 untap_step=_us is not None and _us is self.controller)
+
+    @property
+    def enchanting(self):
+        return self.__dict__.get("_enchanting")
+
+    @enchanting.setter
+    def enchanting(self, v):
+        old = self.__dict__.get("_enchanting")
+        self.__dict__["_enchanting"] = v
+        g = self.__dict__.get("game")
+        if v is not None and v is not old and g is not None and self in getattr(self.controller, "battlefield", ()):
+            g._emit_attached(self, v)       # "whenever an Aura/Equipment becomes attached to …"
 
     @property
     def cant_block(self) -> bool:
@@ -3474,6 +3499,8 @@ class Game:
                 perm.counters[_k] = perm.counters.get(_k, 0) + _n
         perm._entered_tapped = perm.tapped       # "enters untapped" (estado al entrar)
         player.battlefield.append(perm)
+        if perm.enchanting is not None:          # entra ya anexada: también "becomes attached"
+            self._emit_attached(perm, perm.enchanting)
         if perm.counters and self.listens("counters_put"):   # entrar con contadores = "ponerlos"
             for _k, _v in list(perm.counters.items()):
                 if _v > 0:
@@ -8456,8 +8483,8 @@ class Game:
             if not p.library:
                 break
             if dread:
-                look = p.library[:2]
-                del p.library[:2]
+                look = p.library[-2:][::-1]          # las dos de ARRIBA (tope = final)
+                del p.library[-2:]
                 pick = max(look, key=lambda c: (c.is_creature(), c.power + c.toughness))
                 for c in look:
                     if c is not pick:
@@ -8465,7 +8492,7 @@ class Game:
                         self.emit("to_graveyard", player=p, card=c)
                 card = pick
             else:
-                card = p.library.pop(0)
+                card = p.library.pop()               # la de ARRIBA (tope = final)
             px = self._face_down_proxy(card, p, kind)
             perm = self.move_to_battlefield(px, p)
             if perm is not None:
@@ -9539,6 +9566,18 @@ class Game:
             return None
         return fn
 
+    def stun_locked(self, perm) -> bool:
+        """"Stun counters can't be removed from permanents your opponents control":
+        algún rival del controlador de `perm` tiene `stun_lock_opp` activo."""
+        return any(getattr(x.card, "stun_lock_opp", False) and not x.abilities_off()
+                   for o in self.opponents(perm.controller) for x in o.battlefield)
+
+    def _emit_attached(self, att, host):
+        """Evento genérico "attached" (aura/equipo/fortificación `att` se anexa a `host`,
+        al entrar anexada o después): los disparos lo reciben como subject=att, host=host."""
+        if self.listens("attached"):
+            self.emit("attached", player=att.controller, perm=att, host=host)
+
     def untap_locked(self, perm) -> bool:
         """"doesn't untap during its controller's untap step for as long as you control
         <fuente>": `perm._untap_locks` = [(fuente, quien_la_controlaba)]."""
@@ -10593,7 +10632,6 @@ class Game:
                     for pm in _q.battlefield:      # Drumbellower: sus criaturas se enderezan en cada turno
                         if pm.is_creature() and not pm.aura_flag("aura_no_untap"):
                             pm.tapped = False
-        _was_tapped = [pm for pm in p.battlefield if pm.tapped]
         _gnu = {getattr(pm.card, "global_no_untap", None) for pl in self.players for pm in pl.battlefield
                 if getattr(pm.card, "global_no_untap", None) and not pm.abilities_off()}
 
@@ -10609,6 +10647,7 @@ class Game:
                     return True
             return False
         _skip_u = p.__dict__.get("_skip_untap", 0) > 0     # "skips their next untap step" (Brine Elemental)
+        self._in_untap_step = p              # "becomes untapped during your untap step"
         if _skip_u:
             p._skip_untap -= 1
             self.log(f"{p.name} salta su paso de enderezar")
@@ -10621,8 +10660,7 @@ class Game:
                     getattr(perm, "_untap_locks", None) and self.untap_locked(perm)):
                 pass                         # "doesn't untap during its controller's untap step"
             elif perm.tapped and perm.counters.get("stun", 0) > 0:
-                if not any(getattr(x.card, "stun_lock_opp", False) and not x.abilities_off()
-                           for o in self.opponents(p) for x in o.battlefield):
+                if not self.stun_locked(perm):
                     perm.counters["stun"] -= 1   # contador de aturdimiento: se quita en vez de enderezar
             elif getattr(perm, "frozen", False):
                 perm.frozen = False          # "no se endereza en su próximo enderezar": salta uno
@@ -10635,9 +10673,7 @@ class Game:
             perm.activated_this_turn = False
         p.lands_played = 0
         p.draws_this_turn = 0
-        for pm in _was_tapped:
-            if not pm.tapped and pm in p.battlefield:
-                self._push_self_trigger(pm, "untapped", "se endereza (inspired)")
+        self._in_untap_step = None           # (el disparo "untapped" lo encola el setter de tapped)
         # día/noche: la regla mira los hechizos del turno ANTERIOR, así que se
         # evalúa antes de reiniciar el contador de hechizos.
         self._update_day_night(p)

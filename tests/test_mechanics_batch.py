@@ -98,7 +98,7 @@ def test_manifest_creature_can_turn_up_for_mana_cost():
     g, me, _ = new_game()
     give_lands(g, me, 3)
     bear = creature("Bear", "1G", 2, 2)
-    me.library.insert(0, bear)
+    me.library.append(bear)            # arriba de la biblioteca (tope = final)
     eff = cardsdb._atomic_effect("Manifest the top card of your library.")
     assert eff is not None
     eff(g, me)

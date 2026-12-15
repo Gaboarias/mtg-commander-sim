@@ -901,15 +901,15 @@ def _curse_restless_dead(card, data, text, m):
 @line("whenever an aura you control becomes attached to a creature you control, create a 1/1 white human soldier "
       "creature token.")
 def _siona(card, data, text, m):
-    def cb(g, perm, entered=None, **_kw):
+    # evento genérico "attached": al entrar anexada o al anexarse después (moverla, reanexar)
+    def cb(g, perm, subject=None, host=None, **_kw):
         me = perm.controller
-        if entered is None or entered.controller is not me or not _sub(entered.card, "aura"):
+        if subject is None or subject.controller is not me or not _sub(subject.card, "aura"):
             return
-        host = getattr(entered, "enchanting", None)
         if host is None or not isinstance(host, Permanent) or host.controller is not me or not host.is_creature():
             return
         _mk(g, me, "a 1/1 white human soldier creature token")
-    _add_trig(card, "perm_enters", cb)
+    _add_trig(card, "attached", cb)
 
 
 @line("whenever an artifact or creature an opponent controls enters untapped, they may tap that permanent. if they "

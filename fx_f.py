@@ -2975,18 +2975,21 @@ def _sphinx_revelation(card, data, text, m):
 def _extra_beginning_phase(game, p):
     """Fase inicial adicional: enderezar, mantenimiento y robar."""
     game.log(f"{p.name}: fase inicial adicional")
+    game._in_untap_step = p                  # "becomes untapped during your untap step"
     for pm in p.battlefield:
         if pm.aura_flag("aura_no_untap") or getattr(pm.card, "no_untap_self", False) or \
                 (getattr(pm, "_untap_locks", None) and game.untap_locked(pm)):
             continue
         if pm.tapped and pm.counters.get("stun", 0) > 0:
-            pm.counters["stun"] -= 1
+            if not game.stun_locked(pm):
+                pm.counters["stun"] -= 1
         elif getattr(pm, "frozen", False):
             pm.frozen = False
         elif getattr(pm, "exerted", False):
             pm.exerted = False
         else:
             pm.tapped = False
+    game._in_untap_step = None
     game.emit("upkeep", player=p)
     game.emit("each_upkeep", active=p)
     game.resolve_stack()
@@ -3797,6 +3800,8 @@ def _motherlode(card, data, text, m):
       "this step.")
 def _ninth_doctor(card, data, text, m):
     def cb(game, perm, **kw):
+        if not kw.get("untap_step"):
+            return                       # solo "during your untap step"
         p = perm.controller
         game.log(f"{perm.name}: paso de mantenimiento adicional")
         game.emit("upkeep", player=p)
