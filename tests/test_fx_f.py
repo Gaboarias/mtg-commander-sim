@@ -1657,3 +1657,720 @@ def test_chain_veil_life_loss():
     g.emit("end_step", player=me)
     run(g)
     assert me.life == 38
+
+
+def test_cyber_controller_steals_milled_creatures():
+    g, me, ops = new_game()
+    ops[0].library.append(creature("Milled", "3", 3, 3))
+    cc = real("The Cyber-Controller")
+    cc._cast_x = 2
+    put(g, cc, me)
+    cy = [pm for pm in me.battlefield if pm.has_subtype("cyberman") and pm is not None and pm.name != cc.name]
+    assert cy and (cy[0].power, cy[0].toughness) == (3, 3)   # 2/2 +1/+1 del propio Cyber-Controller
+
+
+def test_eternal_wanderer_one_attacker():
+    g, me, ops = new_game()
+    ew = put(g, real("The Eternal Wanderer"), ops[0])
+    a = put(g, creature("A", "2", 2, 2), me)
+    b = put(g, creature("B", "2", 2, 2), me)
+    for x in (a, b):
+        x.summoning_sick = False
+    g._declare_attackers(me, [(a, ew), (b, ew)])
+    assert a.attacking is ew and b.attacking is ops[0]
+
+
+def test_fantasticar_animates():
+    g, me, ops = new_game()
+    f = put(g, real("The Fantasticar"), me)
+    g.emit("cast", player=me, card=build("Opt", "{U}", "Instant", "Draw a card."))
+    run(g)
+    assert f.is_creature()
+
+
+def test_lord_of_pain_first_spell():
+    g, me, ops = new_game(2)
+    put(g, real("The Lord of Pain"), me)
+    ops[0].spells_cast_turn = 1
+    g.emit("any_cast", caster=ops[0], card=creature("X", "4", 4, 4))
+    run(g)
+    assert ops[1].life == 36
+
+
+def test_motherlode_energy():
+    g, me, ops = new_game()
+    put(g, build("Dual", "", "Land", "{T}: Add {W} or {U}.", produced_mana=["W", "U"]), ops[0])
+    put(g, real("The Motherlode, Excavator"), me)
+    assert me.energy == 1
+
+
+def test_ninth_doctor_extra_upkeep():
+    g, me, ops = new_game()
+    nd = put(g, real("The Ninth Doctor"), me)
+    nd.tapped = True
+    put(g, real("Mogis, God of Slaughter"), ops[0])   # disparo por mantenimiento rival
+    g.turn = 3
+    g.begin_turn(me)
+    assert me.life == 36
+
+
+def test_ur_dragon_draws_and_puts():
+    g, me, ops = new_game()
+    ud = put(g, real("The Ur-Dragon"), me)
+    ud.summoning_sick = False
+    me.library.append(creature("Drop", "5", 5, 5))
+    g._declare_attackers(me, [(ud, ops[0])])
+    run(g)
+    assert any(pm.name == "Drop" for pm in me.battlefield)
+
+
+def test_thieving_amalgam():
+    g, me, ops = new_game()
+    put(g, real("Thieving Amalgam"), me)
+    ops[0].library.append(creature("Theirs", "2", 2, 2))
+    g.emit("each_upkeep", active=ops[0])
+    run(g)
+    fd = [pm for pm in me.battlefield if getattr(pm.card, "_real", None) is not None]
+    assert fd
+    g.destroy(fd[0])
+    run(g)
+    assert ops[0].life == 38 and me.life == 42
+
+
+def test_this_is_how_it_ends():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "5", 5, 5), ops[0])
+    real("This Is How It Ends").on_cast_resolve(g, me, [o])
+    assert o not in ops[0].battlefield and (ops[0].life == 35 or not ops[0].creatures())
+
+
+def test_thousand_winds_face_up():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    o.tapped = True
+    tw = real("Thousand Winds")
+    pm = put(g, g._face_down_proxy(tw, me, "morph"), me)
+    from test_fx_f import real as _r  # noqa
+    import fx_f
+    fx_f._turn_up_free(g, me, pm)
+    assert o not in ops[0].battlefield
+
+
+def test_thraximundar_edict():
+    g, me, ops = new_game()
+    t = put(g, real("Thraximundar"), me)
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    g._declare_attackers(me, [(t, ops[0])])
+    run(g)
+    assert o not in ops[0].battlefield
+
+
+def test_thundermane_cast_from_top():
+    g, me, ops = new_game()
+    put(g, real("Thundermane Dragon"), me)
+    me.library.append(creature("Big", "4", 4, 4))
+    give_lands(g, me, 4)
+    assert g.cast_from_top(me)
+    run(g)
+    big = next(pm for pm in me.battlefield if pm.name == "Big")
+    assert big.has("haste")
+
+
+def test_tidal_barracuda_global_flash():
+    g, me, ops = new_game()
+    put(g, real("Tidal Barracuda"), me)
+    c = creature("C", "2", 2, 2)
+    ops[0].hand.append(c)
+    assert g.flash_granted(c)
+
+
+def test_tifa_untaps_and_extra_combat():
+    g, me, ops = new_game()
+    put(g, real("Tifa, Martial Artist"), me)
+    big = put(g, creature("Big", "7", 7, 7), me)
+    big.summoning_sick = False
+    g.active_index = 0
+    g._declare_attackers(me, [(big, ops[0])])
+    g.deal_damage(big, ops[0], 7, combat=True)
+    run(g)
+    assert not big.tapped and g.extra_combats == 1
+
+
+def test_timber_paladin_auras():
+    g, me, ops = new_game()
+    tp = put(g, real("Timber Paladin"), me)
+    for i in range(2):
+        a = put(g, build(f"Aura{i}", "{1}", "Enchantment — Aura", "Enchant creature"), me)
+        a.enchanting = tp
+    assert (tp.power, tp.toughness) == (5, 5) and tp.has("vigilance")
+
+
+def test_timely_ward_flash_with_commander():
+    g, me, ops = new_game()
+    tw = real("Timely Ward")
+    me.hand.append(tw)
+    assert not g.flash_granted(tw)
+    cmd = me.commanders[0]
+    me.command.remove(cmd) if cmd in me.command else None
+    put(g, cmd, me)
+    assert g.flash_granted(tw)
+
+
+def test_timestream_navigator_extra_turn():
+    g, me, ops = new_game()
+    tn = put(g, real("Timestream Navigator"), me)
+    tn.summoning_sick = False
+    give_lands(g, me, 4, colors=(U,))
+    idx = len(tn.card.activated_abilities) - 1
+    assert not g.activate_ability(tn, idx)
+    me.citys_blessing = True
+    assert g.activate_ability(tn, idx)
+    run(g)
+    assert me in g.extra_turns and tn.card in me.library
+
+
+def test_tip_the_scales():
+    g, me, ops = new_game()
+    put(g, creature("Mine", "3", 3, 3), me)
+    o = put(g, creature("O", "3", 3, 3), ops[0])
+    real("Tip the Scales").on_cast_resolve(g, me, [])
+    run(g)
+    assert o not in ops[0].battlefield
+
+
+def test_titan_of_eternal_fire_grants_ping():
+    g, me, ops = new_game()
+    h = creature("Hum", "1", 1, 1)
+    h.subtypes = {"Human"}
+    h = put(g, h, me)
+    h.summoning_sick = False
+    put(g, real("Titan of Eternal Fire"), me)
+    give_lands(g, me, 1, colors=(R,))
+    idx = next(i for i, ab in enumerate(h.card.activated_abilities) if ab.get("_titan"))
+    assert g.activate_ability(h, idx)
+    run(g)
+    assert ops[0].life == 39
+
+
+def test_topography_tracker_explores_twice():
+    g, me, ops = new_game()
+    put(g, real("Topography Tracker"), me)
+    c = put(g, creature("Ex", "2", 2, 2), me)
+    me.library = [creature("N1", "1", 1, 1), creature("N2", "1", 1, 1)]
+    cardsdb._explore_effect()(g, me, c)
+    assert c.counters.get("+1/+1") == 2
+
+
+def test_towering_titan_sac_defender():
+    g, me, ops = new_game()
+    tt = put(g, real("Towering Titan"), me)
+    w = put(g, creature("Wall", "1", 0, 4, kw=("defender",)), me)
+    a = put(g, creature("A", "2", 2, 2), ops[0])
+    idx = len(tt.card.activated_abilities) - 1
+    assert g.activate_ability(tt, idx)
+    run(g)
+    assert w not in me.battlefield and a.has("trample")
+
+
+def test_trace_of_abundance_shroud():
+    g, me, ops = new_game()
+    give_lands(g, me, 1)
+    ln = me.lands()[0]
+    ta = put(g, real("Trace of Abundance"), me)
+    ta.enchanting = ln
+    assert ln.has("shroud")
+
+
+def test_trade_secrets():
+    g, me, ops = new_game()
+    real("Trade Secrets").on_cast_resolve(g, me, [ops[0]])
+    assert len(ops[0].hand) == 2 and len(me.hand) == 4
+
+
+def test_tragic_slip_morbid():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "5", 5, 5), ops[0])
+    ts = real("Tragic Slip")
+    ts.on_cast_resolve(g, me, [o])
+    assert o in ops[0].battlefield
+    x = put(g, creature("X", "1", 1, 1), me)
+    g.destroy(x)
+    ts.on_cast_resolve(g, me, [o])
+    assert o not in ops[0].battlefield
+
+
+def test_transguild_courier_colors():
+    from engine import _obj_colors
+    assert _obj_colors(real("Transguild Courier")) == set("WUBRG")
+
+
+def test_traverse_eternity():
+    g, me, ops = new_game()
+    put(g, build("Relic", "{5}", "Artifact", ""), me)
+    real("Traverse Eternity").on_cast_resolve(g, me, [])
+    assert len(me.hand) == 5
+
+
+def test_trench_behemoth_forces_attack():
+    g, me, ops = new_game()
+    put(g, real("Trench Behemoth"), me)
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    give_lands(g, me, 1)
+    assert o.must_attack
+
+
+def test_trevas_ruins_bounces_land():
+    g, me, ops = new_game()
+    give_lands(g, me, 1)
+    tr = put(g, real("Treva's Ruins"), me)
+    assert tr in me.battlefield and len(me.lands()) == 1
+
+
+def test_trial_bounces_blockers():
+    g, me, ops = new_game()
+    a = put(g, creature("A", "2", 2, 2), me)
+    a.summoning_sick = False
+    b = put(g, creature("B", "2", 2, 2), ops[0])
+    decl = g._declare_attackers(me, [(a, ops[0])])
+    g._apply_block_pairs(decl, [(a, b)])
+    real("Trial").on_cast_resolve(g, me, [a])
+    assert b not in ops[0].battlefield
+
+
+def test_triarch_stalker_menace():
+    g, me, ops = new_game()
+    ts = put(g, real("Triarch Stalker"), me)
+    g.emit("begin_combat", player=me)
+    run(g)
+    a = put(g, creature("A", "2", 2, 2), me)
+    a.attacking = ops[0]
+    assert a.has("menace")
+
+
+def test_tromokratis():
+    g, me, ops = new_game()
+    t = put(g, real("Tromokratis"), me)
+    assert t.has("hexproof")
+    t.summoning_sick = False
+    b1 = put(g, creature("B1", "2", 2, 2), ops[0])
+    put(g, creature("B2", "2", 2, 2), ops[0])
+    decl = g._declare_attackers(me, [(t, ops[0])])
+    assert not t.has("hexproof")
+    g._apply_block_pairs(decl, [(t, b1)])
+    g._finish_combat(decl)
+    assert ops[0].life == 32
+
+
+def test_true_name_nemesis():
+    g, me, ops = new_game()
+    tn = put(g, real("True-Name Nemesis"), me)
+    assert not g.can_target(ops[0], tn)
+    o = put(g, creature("O", "5", 5, 5), ops[0])
+    g.deal_damage(o, tn, 5)
+    assert tn in me.battlefield
+
+
+def test_tyranid_prime_evolve():
+    g, me, ops = new_game()
+    tp = put(g, real("Tyranid Prime"), me)
+    small = put(g, creature("S", "1", 1, 1), me)
+    put(g, creature("Big", "3", 3, 3), me)
+    assert small.counters.get("+1/+1") == 1 and tp.counters.get("+1/+1") == 2
+
+
+def test_tyvars_stand():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "2", 2, 2), me)
+    g.spell_x = 3
+    real("Tyvar's Stand").on_cast_resolve(g, me, [c])
+    assert c.power == 5 and c.has("indestructible")
+
+
+def test_uchuulon_power():
+    g, me, ops = new_game()
+    u = put(g, real("Uchuulon"), me)
+    h = creature("Hor", "1", 1, 1)
+    h.subtypes = {"Horror"}
+    put(g, h, me)
+    assert u.power == 2
+
+
+def test_ugins_mastery_turns_up():
+    g, me, ops = new_game()
+    put(g, real("Ugin's Mastery"), me)
+    fd = put(g, g._face_down_proxy(creature("Hidden", "5", 5, 5), me, "manifest"), me)
+    big = put(g, creature("Big", "6", 6, 6), me)
+    big.summoning_sick = False
+    g._declare_attackers(me, [(big, ops[0])])
+    run(g)
+    assert fd.name == "Hidden"
+
+
+def test_unleash_fury():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "3", 3, 3), me)
+    real("Unleash Fury").on_cast_resolve(g, me, [c])
+    assert c.power == 6
+
+
+def test_unquestioned_authority():
+    g, me, ops = new_game()
+    c = put(g, creature("C", "2", 2, 2), me)
+    ua = put(g, real("Unquestioned Authority"), me)
+    ua.enchanting = c
+    o = put(g, creature("O", "4", 4, 4), ops[0])
+    g.deal_damage(o, c, 4)
+    assert c in me.battlefield and c.damage == 0
+
+
+def test_unwinding_clock():
+    g, me, ops = new_game()
+    put(g, real("Unwinding Clock"), me)
+    a = put(g, artifact("Rock"), me)
+    a.tapped = True
+    g.begin_turn(ops[0])
+    assert not a.tapped
+
+
+def test_vats_destroys_equal_toughness():
+    g, me, ops = new_game()
+    o1 = put(g, creature("O1", "2", 2, 2), ops[0])
+    o2 = put(g, creature("O2", "2", 3, 2), ops[0])
+    o3 = put(g, creature("O3", "2", 3, 4), ops[0])
+    real("V.A.T.S.").on_cast_resolve(g, me, [])
+    assert o1 not in ops[0].battlefield and o2 not in ops[0].battlefield and o3 in ops[0].battlefield
+
+
+def test_valakut_awakening():
+    g, me, ops = new_game()
+    me.hand = [creature("Huge", "9", 9, 9)]
+    real("Valakut Awakening").on_cast_resolve(g, me, [])
+    assert len(me.hand) == 2
+
+
+def test_varina_loots():
+    g, me, ops = new_game()
+    put(g, real("Varina, Lich Queen"), me)
+    z = creature("Z", "1", 1, 1)
+    z.subtypes = {"Zombie"}
+    z = put(g, z, me)
+    z.summoning_sick = False
+    g._declare_attackers(me, [(z, ops[0])])
+    run(g)
+    assert me.life == 41 and len(me.graveyard) == 1
+
+
+def test_vedalken_plotter_swaps_lands():
+    g, me, ops = new_game()
+    give_lands(g, me, 1)
+    give_lands(g, ops[0], 1, name="TheirLand")
+    put(g, real("Vedalken Plotter"), me)
+    assert any(pm.name == "TheirLand" for pm in me.battlefield)
+
+
+def test_vexilus_praetor_commander_protection():
+    g, me, ops = new_game()
+    cmd = me.commanders[0]
+    me.command.remove(cmd) if cmd in me.command else None
+    c = put(g, cmd, me)
+    put(g, real("Vexilus Praetor"), me)
+    assert "everything" in c.protections()
+
+
+def test_vial_smasher():
+    g, me, ops = new_game()
+    put(g, real("Vial Smasher the Fierce"), me)
+    me.spells_cast_turn = 1
+    g.emit("cast", player=me, card=creature("X", "4", 4, 4))
+    run(g)
+    assert ops[0].life == 36
+
+
+def test_vihaan_treasures():
+    g, me, ops = new_game()
+    import cards as _c
+    put(g, real("Vihaan, Goldwaker"), me)
+    t = _c.make_resource_token(g, me, "Treasure")
+    g.emit("begin_combat", player=me)
+    run(g)
+    assert t.is_creature() and t.power == 3
+
+
+def test_viseling():
+    g, me, ops = new_game()
+    put(g, real("Viseling"), me)
+    ops[0].hand = [land("Forest", [G], basic=True) for _ in range(7)]
+    g.emit("each_upkeep", active=ops[0])
+    run(g)
+    assert ops[0].life == 37
+
+
+def test_viviens_stampede_melee():
+    g, me, ops = new_game(2)
+    c = put(g, creature("C", "2", 2, 2), me)
+    d = put(g, creature("D", "2", 2, 2), me)
+    real("Vivien's Stampede").on_cast_resolve(g, me, [])
+    for x in (c, d):
+        x.summoning_sick = False
+    g._declare_attackers(me, [(c, ops[0]), (d, ops[1])])
+    assert c.power == 4 and c.has("trample")
+
+
+def test_volcanic_salvo():
+    g, me, ops = new_game()
+    o = put(g, creature("O", "6", 6, 6), ops[0])
+    real("Volcanic Salvo").on_cast_resolve(g, me, [])
+    assert o not in ops[0].battlefield
+
+
+def test_voracious_bibliophile():
+    g, me, ops = new_game()
+    put(g, real("Voracious Bibliophile"), me)
+    o = put(g, creature("O", "2", 2, 2), ops[0])
+    bolt = build("Shock", "{R}", "Instant", "Shock deals 2 damage to any target.")
+    me.hand.append(bolt)
+    give_lands(g, me, 1, colors=(R,))
+    g.cast(me, bolt, targets=[o])
+    run(g)
+    assert len(me.hand) == 1
+
+
+def test_vorinclex_freezes_opponent_lands():
+    g, me, ops = new_game()
+    put(g, real("Vorinclex, Voice of Hunger"), me)
+    give_lands(g, ops[0], 1)
+    ln = ops[0].lands()[0]
+    assert ops[0].pay(parse("1"))
+    assert ln.frozen
+
+
+def test_vraska_compleated():
+    g, me, ops = new_game()
+    v = real("Vraska, Betrayal's Sting")
+    v._phy_life = 2
+    pm = put(g, v, me)
+    assert pm.counters["loyalty"] == v.loyalty - 2
+
+
+def test_vrondiss_die_roll():
+    g, me, ops = new_game()
+    vr = put(g, real("Vrondiss, Rage of Ancients"), me)
+    g.emit("die_roll", player=me, value=3)
+    run(g)
+    assert vr.damage == 1
+
+
+def test_warkite_marauder():
+    g, me, ops = new_game()
+    wm = put(g, real("Warkite Marauder"), me)
+    wm.summoning_sick = False
+    o = put(g, creature("O", "5", 5, 5, kw=("flying",)), ops[0])
+    g._declare_attackers(me, [(wm, ops[0])])
+    run(g)
+    assert (o.power, o.toughness) == (0, 1) and not o.has("flying")
+
+
+def test_warp_world():
+    g, me, ops = new_game()
+    put(g, creature("C", "2", 2, 2), me)
+    give_lands(g, me, 2)
+    real("Warp World").on_cast_resolve(g, me, [])
+    assert len(me.battlefield) == 3
+
+
+def test_wave_of_rats_returns():
+    g, me, ops = new_game()
+    w = put(g, real("Wave of Rats"), me)
+    g.deal_damage(w, ops[0], 4, combat=True)
+    run(g)
+    g.destroy(w)
+    run(g)
+    assert any(pm.name == "Wave of Rats" for pm in me.battlefield)
+
+
+def test_wayta_doubles_enrage():
+    g, me, ops = new_game()
+    put(g, real("Wayta, Trainer Prodigy"), me)
+    sd = put(g, real("Stuffy Doll"), me)
+    sd.chosen_opp = ops[0]
+    g.deal_damage(None, sd, 2)
+    run(g)
+    assert ops[0].life == 36
+
+
+def test_westvale_abbey_mana():
+    c = real("Westvale Abbey")
+    assert c.produces(None, None) == {"C": 1}
+
+
+def test_whims_of_the_fates():
+    g, me, ops = new_game()
+    for i in range(3):
+        put(g, creature(f"C{i}", "2", 2, 2), me)
+    real("Whims of the Fates").on_cast_resolve(g, me, [])
+    assert len(me.battlefield) == 2
+
+
+def test_whispering_snitch():
+    g, me, ops = new_game()
+    put(g, real("Whispering Snitch"), me)
+    g.emit("surveil", player=me)
+    g.emit("surveil", player=me)
+    run(g)
+    assert ops[0].life == 39 and me.life == 41
+
+
+def test_widespread_panic_puts_card_on_top():
+    g, me, ops = new_game()
+    put(g, real("Widespread Panic"), me)
+    c = creature("Huge", "9", 9, 9)
+    me.hand = [c]
+    g._fx_controller = me
+    g.rng.shuffle(me.library)
+    assert me.library[-1] is c
+
+
+def test_wildsear_cascade():
+    g, me, ops = new_game()
+    put(g, real("Wildsear, Scouring Maw"), me)
+    me.library.append(creature("Hit", "1", 1, 1))
+    e = build("Ench", "{3}", "Enchantment", "")
+    e._cast_from_hand = True
+    g.emit("cast", player=me, card=e)
+    run(g)
+    assert any(pm.name == "Hit" for pm in me.battlefield)
+
+
+def test_willbender_redirects():
+    g, me, ops = new_game()
+    from engine import StackObject
+    mine = put(g, creature("Mine", "2", 2, 2), me)
+    theirs = put(g, creature("Theirs", "2", 2, 2), ops[0])
+    obj = StackObject(ops[0], lambda g: None, source=creature("S", "1", 1, 1), targets=[mine], label="spell:S")
+    g.stack.append(obj)
+    wb = real("Willbender")
+    wb.on_turn_face_up(g, me, None)
+    assert obj.targets == [theirs]
+
+
+def test_wintermoor_commander():
+    g, me, ops = new_game()
+    wc = put(g, real("Wintermoor Commander"), me)
+    wc.summoning_sick = False
+    k = creature("K", "2", 2, 2)
+    k.subtypes = {"Knight"}
+    k = put(g, k, me)
+    g._declare_attackers(me, [(wc, ops[0])])
+    run(g)
+    assert k.has("indestructible")
+
+
+def test_witch_hunt_changes_control():
+    g, me, ops = new_game()
+    wh = put(g, real("Witch Hunt"), me)
+    g.emit("end_step", player=me)
+    run(g)
+    assert wh in ops[0].battlefield
+
+
+def test_within_range():
+    g, me, ops = new_game()
+    put(g, real("Within Range"), me)
+    a = put(g, creature("A", "2", 2, 2), me)
+    a.summoning_sick = False
+    g._declare_attackers(me, [(a, ops[0])])
+    run(g)
+    assert ops[0].life == 39
+
+
+def test_wort_grants_conspire():
+    c = real("Wort, the Raidmother")
+    assert c.grant_conspire(build("Bolt", "{R}", "Instant", "Lightning Bolt deals 3 damage to any target."))
+
+
+def test_wound_reflection():
+    g, me, ops = new_game()
+    put(g, real("Wound Reflection"), me)
+    ops[0].life -= 3
+    g.emit("each_end_step", active=me)
+    run(g)
+    assert ops[0].life == 34
+
+
+def test_wrathful_raptors():
+    g, me, ops = new_game()
+    put(g, real("Wrathful Raptors"), me)
+    d = creature("Dino", "2", 2, 5)
+    d.subtypes = {"Dinosaur"}
+    d = put(g, d, me)
+    g.deal_damage(None, d, 3)
+    run(g)
+    assert ops[0].life == 37
+
+
+def test_wulfgar_extra_attack_triggers():
+    assert real("Wulfgar of Icewind Dale").attack_trig_extra == 1
+
+
+def test_xenagos_doubles():
+    g, me, ops = new_game()
+    put(g, real("Xenagos, God of Revels"), me)
+    c = put(g, creature("C", "3", 3, 3), me)
+    g.emit("begin_combat", player=me)
+    run(g)
+    assert c.power == 6 and c.has("haste")
+
+
+def test_yidris_cascade():
+    g, me, ops = new_game()
+    y = put(g, real("Yidris, Maelstrom Wielder"), me)
+    g.deal_damage(y, ops[0], 5, combat=True)
+    run(g)
+    me.library.append(creature("Hit", "1", 1, 1))
+    assert cast(g, me, creature("Big", "4", 4, 4))
+    assert any(pm.name == "Hit" for pm in me.battlefield)
+
+
+def test_zara_steals_attacker():
+    g, me, ops = new_game()
+    z = put(g, real("Zara, Renegade Recruiter"), me)
+    z.summoning_sick = False
+    ops[0].hand = [creature("Theirs", "3", 3, 3)]
+    g._declare_attackers(me, [(z, ops[0])])
+    run(g)
+    th = next(pm for pm in me.battlefield if pm.name == "Theirs")
+    assert th.attacking is ops[0]
+    g.end_turn(me)
+    assert any(c.name == "Theirs" for c in ops[0].hand)
+
+
+def test_zhulodok_double_cascade():
+    g, me, ops = new_game()
+    put(g, real("Zhulodok, Void Gorger"), me)
+    me.library += [creature("H1", "1", 1, 1), land("F", [G], basic=True), creature("H2", "1", 1, 1)]
+    e = build("Titan", "{7}", "Artifact Creature — Golem", "", 7, 7)
+    e._cast_from_hand = True
+    g.emit("cast", player=me, card=e)
+    run(g)
+    assert sum(1 for pm in me.battlefield if pm.name in ("H1", "H2")) == 2
+
+
+def test_zhur_taa_druid_pings():
+    g, me, ops = new_game()
+    d = put(g, real("Zhur-Taa Druid"), me)
+    d.summoning_sick = False
+    assert me.pay(parse("G"))
+    run(g)
+    assert ops[0].life == 39
+
+
+def test_zimone_manifest_dread():
+    g, me, ops = new_game()
+    put(g, real("Zimone, Mystery Unraveler"), me)
+    give_lands(g, me, 1)
+    assert any(getattr(pm.card, "_real", None) is not None for pm in me.battlefield)
+
+
+def test_zoetic_cavern_morph():
+    c = real("Zoetic Cavern")
+    assert c.morph_cost is not None and c.morph_cost.cmc == 2
