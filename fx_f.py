@@ -2352,46 +2352,49 @@ def _scholarship_sponsor(card, data, text, m):
 @line("nonland permanents you control and permanent spells you control are enchantments in addition to their other "
       "types.")
 def _secret_arcade(card, data, text, m):
+    # estática sin demora: lo que entra / se lanza ya es encantamiento (antes de sus disparos de
+    # entrada); al dejar el campo / la pila el motor quita el tipo (`_bf_add_types`)
     def add(c):
         if "enchantment" not in c.types and not c.is_land():
             c.types = set(c.types) | {"enchantment"}
-            c._arcade_added = True
+            c.__dict__["_bf_add_types"] = set(c.__dict__.get("_bf_add_types") or ()) | {"enchantment"}
 
     def rem(c):
-        if c.__dict__.pop("_arcade_added", None):
-            c.types = set(c.types) - {"enchantment"}
+        _a = c.__dict__.pop("_bf_add_types", None)
+        if _a:
+            c.types = set(c.types) - set(_a)
 
     def etb(game, ctrl, perm):
         for pm in ctrl.battlefield:
             if not pm.card.is_land():
                 add(pm.card)
+        for o in game.stack:
+            sc = getattr(o, "source", None)
+            if o.controller is ctrl and str(getattr(o, "label", "")).startswith("spell:") and sc is not None \
+                    and sc.types & {"creature", "artifact", "enchantment", "planeswalker", "battle"}:
+                add(sc)
     _etb(card, etb)
 
-    def cb_etb(game, perm, subject=None, **kw):
-        if subject is not None and subject.controller is perm.controller and not subject.card.is_land():
-            add(subject.card)
-    _trig(card, "etb", cb_etb)
+    def enter(game, src, perm):
+        if not perm.card.is_land():
+            add(perm.card)
+    card.enter_static_other = enter
 
-    def cb_leave(game, perm, subject=None, **kw):
-        if subject is perm:
-            for pl in game.players:
-                for pm in pl.battlefield:
-                    rem(pm.card)
-        elif subject is not None:
-            rem(getattr(subject.card, "_real", None) or subject.card)
-            rem(subject.card)
-    _trig(card, "perm_leaves", cb_leave)
-    card.leaves_self_too = True
+    def leave(game, ctrl, perm):
+        for pm in ctrl.battlefield:
+            rem(getattr(pm.card, "_real", None) or pm.card)
+            rem(pm.card)
+        for o in game.stack:
+            sc = getattr(o, "source", None)
+            if o.controller is ctrl and sc is not None and hasattr(sc, "types"):
+                rem(sc)
+    prev = card.on_leave
+    card.on_leave = leave if prev is None else (lambda g, c, pm, _a=prev, _b=leave: (_a(g, c, pm), _b(g, c, pm)))
 
     def pre_cast(game, pm, c):
         if c.types & {"creature", "artifact", "enchantment", "planeswalker", "battle"}:
             add(c)
     card.own_spell_static = pre_cast
-
-    def to_gy(game, perm, card=None, **kw):
-        if card is not None and getattr(card, "_arcade_added", False):
-            rem(card)                    # contrarrestado / nunca llegó al campo
-    _trig(card, "to_graveyard", to_gy)
 
 
 @line("allure of slaanesh — each opponent must attack with at least one creature each combat if able.")

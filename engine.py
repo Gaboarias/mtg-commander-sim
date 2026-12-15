@@ -1087,6 +1087,9 @@ def _zstamp(cs, z):
             d["_zone"] = z
             if z in ("hand", "library"):
                 d.pop("_kept_ctrs", None)    # "counters remain … other than a hand or library"
+            if z not in ("battlefield", "stack") and d.get("_bf_add_types"):
+                # tipos agregados por una estática mientras era hechizo/permanente: fuera, no aplican
+                c.types = set(c.types) - set(d.pop("_bf_add_types"))
 
 
 class _ZoneList(list):
@@ -3628,6 +3631,12 @@ class Game:
                 perm.counters[_kind] = perm.counters.get(_kind, 0) + _ncol
                 self.log(f"{card.name} entra con {_ncol} contador(es) {_kind} (sunburst/converge)")
             card._sunburst_grant = False
+        # estáticas que cambian lo que entra bajo tu control, YA al entrar ("nonland permanents you
+        # control are enchantments"): enter_static_other(game, src, perm)
+        for _src in list(player.battlefield):
+            _eso = getattr(_src.card, "enter_static_other", None)
+            if _eso is not None and not _src.abilities_off():
+                _eso(self, _src, perm)
         # "each other creature/<tipo> you control enters with N additional <kind> counters" (Arwen,
         # Dragonstorm Globe, Oath of Gideon…): enter_counters_other(game, src, perm, is_token) -> {kind: n}
         for _src in list(player.battlefield):

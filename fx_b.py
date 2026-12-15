@@ -5334,15 +5334,17 @@ def _share_the_spoils_play(card, data, text, m):
         ap = game.ap()
         for c, o in _exiled_with(perm):
             for pl in game.players:
-                if pl is not ap and c in pl.exile_play:
+                if (pl is not ap or o.lost) and c in pl.exile_play:
                     pl.exile_play.remove(c)
                     o.exile.append(c)
-            if c in o.exile and not ap.lost:
-                def cond(g, p, cc, _pm=perm):
-                    return _alive_in(g, _pm) and g.ap() is p and getattr(p, "_spoils_turn", None) != g.turn
+            if c in o.exile and not ap.lost and not o.lost:
+                # oráculo literal: durante SU turno, cada jugador puede jugar una tierra o lanzar un
+                # hechizo de entre esas cartas (sin límite por turno; la tierra usa su jugada de
+                # tierra); las de un jugador que dejó la partida se van con él
+                def cond(g, p, cc, _pm=perm, _o=o):
+                    return _alive_in(g, _pm) and g.ap() is p and not _o.lost
 
                 def onp(g, p, cc, _pm=perm):
-                    p._spoils_turn = g.turn
                     for x in _exile_top(g, p, 1):
                         p.exile.append(x)
                         _ex_with(_pm, x, p)

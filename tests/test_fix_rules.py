@@ -721,3 +721,104 @@ def test_me_the_immortal_library_and_bounce_clear():
     me.library.remove(mi)
     pm3 = put(g, mi, me)
     assert not pm3.counters.get("+1/+1")
+
+
+# --------------------------------------------------------------------------- #
+# 19. Berserker's Frenzy (15–20), Arena of Glory, Secret Arcade, Share the Spoils
+# --------------------------------------------------------------------------- #
+
+def test_berserkers_frenzy_high_roll_caster_chooses_blocks():
+    g, me, ops = new_game()
+    bf = real("Berserker's Frenzy")
+    g.active_index = g.players.index(me)
+    import fx_e
+    _r0 = fx_e._roll
+    fx_e._roll = lambda gg, pl, n: 18                # 15—20
+    try:
+        bf.on_cast_resolve(g, me, [])
+    finally:
+        fx_e._roll = _r0
+    ch = g.combat_chooser("block", ops[0])
+    assert ch is not None                            # elijo cómo bloquea el rival este turno
+    assert g.combat_chooser("block", me) is None     # mis propios bloqueos: como siempre
+    atk = put(g, bear("Atk", p=4, t=4), me)
+    blk = put(g, bear("Chump", p=1, t=1), ops[0])
+    pairs = ch(g, ops[0], [atk])
+    assert pairs == [(atk, blk)]                     # bloqueo suicida elegido por mí
+
+
+def test_arena_of_glory_exert_haste_survives_land_leaving():
+    g, me, ops = new_game()
+    ar = put(g, real("Arena of Glory"), me)
+    cr = bear("Hasty", cost="2R", p=3, t=3)
+    cr._mana_sources = [ar]
+    cr._colors_spent = ["R", "R", "R"]
+    g.emit("cast", player=me, card=cr)
+    run(g)
+    assert ar.exerted
+    g.to_graveyard(ar, "test")                       # la tierra se va antes de que resuelva
+    pm = g.move_to_battlefield(cr, me)
+    assert pm.has("haste")
+
+
+def test_secret_arcade_types_apply_without_delay():
+    g, me, ops = new_game()
+    put(g, real("Secret Arcade"), me)
+    put(g, real("Eidolon of Blossoms"), me)          # constelación: entra un encantamiento -> robar
+    h0 = len(me.hand)
+    b = g.move_to_battlefield(bear("B"), me)
+    assert "enchantment" in b.card.types             # ya al entrar (antes de sus disparos)
+    run(g)
+    assert len(me.hand) == h0 + 1
+    g.to_graveyard(b, "test")
+    assert "enchantment" not in b.card.types         # fuera del campo deja de serlo
+
+
+def test_share_the_spoils_no_per_turn_limit_and_lost_owner():
+    g, me, ops = new_game(n_opp=2)
+    ops[0].library.append(bear("SpoilA"))
+    ops[1].library.append(bear("SpoilC"))
+    me.library.append(bear("SpoilB"))
+    g.active_index = g.players.index(me)
+    put(g, real("Share the Spoils"), me)
+    g.sba()
+    give_lands(g, me, 6)
+    names = {c.name for c in me.exile_play}
+    assert {"SpoilA", "SpoilB", "SpoilC"} <= names
+    a = next(c for c in me.exile_play if c.name == "SpoilA")
+    b = next(c for c in me.exile_play if c.name == "SpoilB")
+    assert g.play_from_exile(me, a)
+    run(g)
+    g.sba()
+    assert g.play_from_exile(me, b)                  # otro hechizo el mismo turno
+    run(g)
+    ops[1].lost = True
+    g.sba()
+    assert not any(c.name == "SpoilC" for c in me.exile_play)
+
+
+# --------------------------------------------------------------------------- #
+# 20. Planechase no existe aquí: Will of the Planeswalkers / Ichor Elixir / Susan / TARDIS no hacen nada raro
+# --------------------------------------------------------------------------- #
+
+def test_planechase_cards_are_harmless():
+    g, me, ops = new_game()
+    ie = put(g, real("Ichor Elixir"), me)
+    assert ie.card.produces(ie, me) == {"C": 2}
+    sf = put(g, real("Susan Foreman"), me)
+    assert sf.card.produces(sf, me) == {"G": 1}
+    fp = put(g, real("Fractured Powerstone"), me)
+    ab = next(a for a in fp.card.activated_abilities if "planar" in a["label"].lower())
+    assert ab["ai_if"](g, fp) is False               # el bot no la gasta
+    pe = real("Path of the Enigma")                  # draw 4 + Will of the Planeswalkers (sin efecto)
+    me.hand.append(pe)
+    give_lands(g, me, 5, (U,))
+    h0 = len(me.hand)
+    assert g.cast(me, pe, targets=[me])
+    run(g)
+    assert len(me.hand) == h0 - 1 + 4
+    tardis = put(g, real("TARDIS"), me)
+    put(g, real("The Ninth Doctor"), me)             # Time Lord
+    cb = tardis.card.triggers["attacks"]
+    cb(g, tardis)
+    assert any(e["label"] and "cascada" in e["label"] for e in g.temp_triggers)

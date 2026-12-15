@@ -737,18 +737,19 @@ def _arena_glory(card, data, text, m):
             return
 
         def _do():
-            perm.exerted = True
-            card._fx_haste_turn = g.turn
-            g.log(f"{perm.name} se agota: {card.name} ganará prisa")
-        _may(g, ctrl, f"{perm.name}: ¿agotarla para que {card.name} gane prisa?", _do)
+            perm.exerted = True              # no se endereza en tu próximo paso de enderezar
+            t0 = g.turn
+            prev = card.__dict__.get("_on_enter_once")
 
-    def _etb(g, perm, subject=None, **kw):
-        if subject is not None and getattr(subject.card, "_fx_haste_turn", None) == g.turn \
-                and subject.controller is perm.controller:
-            subject.card._fx_haste_turn = None
-            subject.temp_keywords.add("haste")
+            def _haste(gg, apm, _p=prev, _t=t0):
+                if _p is not None:
+                    _p(gg, apm)
+                if gg.turn == _t:            # el hechizo gana prisa hasta el fin del turno: la
+                    apm.temp_keywords.add("haste")   # criatura la conserva al entrar (aunque la
+            card._on_enter_once = _haste             # tierra ya no esté)
+            g.log(f"{perm.name} se agota: {card.name} gana prisa hasta el fin del turno")
+        _may(g, ctrl, f"{perm.name}: ¿agotarla para que {card.name} gane prisa?", _do)
     _add_trig(card, "cast", _cast)
-    _add_trig(card, "etb", _etb)
 
 
 @line("whenever you cast a spell, put the cards in your hand on the bottom of your library in any order, then draw "
@@ -1123,11 +1124,11 @@ def _berserker(card, data, text, m):
                     if c.controller is not ctrl and c.toughness <= mine:
                         c._mb_turn = g.turn
         elif row.startswith("you choose which creatures block this turn"):
-            # quien lo lanzó decide los bloqueos de este turno: si ataca, elige que no bloquee
-            # ninguna criatura; si defiende, sus bloqueos ya los decide él
-            if _ctrl_turn(g, ctrl):
-                g.no_block_turn = True
-            g.log(f"{ctrl.name} decide qué criaturas bloquean este turno")
+            # quien lo lanzó elige qué criaturas bloquean este turno y cómo (cada defensor que no
+            # sea él): el mismo elector de bloqueos que Odric / "you choose which creatures block"
+            import fx_f
+            fx_f._set_chooser(g, "block", ("turn", g.turn), ctrl, fx_f._chooser_block(ctrl))
+            g.log(f"{ctrl.name} decide qué criaturas bloquean este turno y cómo")
     card.on_cast_resolve = _res
 
 
@@ -3896,6 +3897,17 @@ def _ian(card, data, text, m):
 @line("if you would roll one or more planar dice, instead roll that many planar dice plus one and ignore one.")
 def _ichor_elixir(card, data, text, m):
     card.planar_dice_extra = 1          # sin Planechase en el motor: no hay dados planares que tirar
+
+
+@line("{t}: roll the planar die. activate only as a sorcery.")
+def _roll_planar_die(card, data, text, m):
+    # Commander sin Planechase: tirar el dado planar no tiene efecto (ni caos ni planeswalk).
+    # La habilidad existe (el humano puede activarla) pero el bot no gira la fuente por nada.
+    def eff(game, ctrl, perm, targets=None):
+        game.log(f"{perm.name}: dado planar sin mazo planar — no ocurre nada")
+    card.activated_abilities = tuple(
+        dict(ab, effect=eff, ai_if=(lambda g, pm: False)) if "planar die" in str(ab.get("label", "")).lower()
+        else ab for ab in (card.activated_abilities or ()))
 
 
 @line('enchanted creature has "whenever this creature attacks alone, it gets +x/+x until end of turn, where x is the '
