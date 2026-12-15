@@ -941,6 +941,7 @@ class Player:
             # Miracle: la PRIMERA carta que robás en el turno (de cualquiera)
             if getattr(self, "_first_draw_turn", None) != game.turn:
                 self._first_draw_turn = game.turn
+                self._first_drawn = drawn        # "the first card you draw each turn"
                 if getattr(drawn, "miracle_cost", None) is not None:
                     game.try_miracle(self, drawn)
             # `count` = cuantas cartas van robadas este turno (para efectos como
@@ -1350,11 +1351,17 @@ class Player:
                     if "artifact" in perm.card.types or perm.card.is_land():
                         # "whenever an opponent taps an artifact for mana" (Treasure Nabber)
                         g.emit("tapped_for_mana", player=self, perm=perm)
+            _ally = any("ally_becomes_tapped" in (pm.card.triggers or {}) for pm in self.battlefield)
             for perm, _color, _amt in plan:
                 if _color in (getattr(perm.card, "pain_colors", None) or ()):
                     g.deal_damage(perm, self, 1)        # painland / Talismán: "deals 1 damage to you"
-                if _ench or "becomes_tapped" in (perm.card.triggers or {}):
+                if _ench or _ally or "becomes_tapped" in (perm.card.triggers or {}):
                     g._push_self_trigger(perm, "becomes_tapped", "se gira")
+                if "mana_tapped" in (perm.card.triggers or {}):      # "whenever you tap ~ for mana"
+                    g._push_self_trigger(perm, "mana_tapped", "se gira por maná")
+                _mcf = getattr(perm.card, "mana_cost_fx", None)
+                if _mcf is not None:                 # costes extra de la habilidad de maná
+                    _mcf(g, perm, _amt)
         self.mana_pool -= use
         for perm in _sac_after:                 # Treasure / Black Lotus / Etherium Cell: se sacrifican al dar maná
             _gs = getattr(perm, "game", None)
@@ -2303,6 +2310,11 @@ class Game:
     def token_multiplier(self, player: "Player") -> int:
         """×2 por cada permanente del jugador que doble sus fichas (Doubling
         Season, Parallel Lives, Anointed Procession)."""
+        # cada llamada abre un "lote" de creación de fichas (para los reemplazos
+        # "if one or more tokens would be created …": uno por lote, no por ficha)
+        self._tok_batch = getattr(self, "_tok_batch", 0) + 1
+        if getattr(self, "_tok_nomult", False):
+            return 1                         # fichas extra de un reemplazo ya multiplicado
         mult = 1
         for pm in player.battlefield:
             if getattr(pm.card, "token_double", False):
@@ -2706,7 +2718,27 @@ class Game:
             (owner.command if self.commander_owner(card) else owner.exile).append(card)
             self.log(f"{card.name} se exilia en vez de entrar (Containment Priest)")
             return None
+        _tok_post = None
+        if is_token:
+            # reemplazos de creación de fichas (genérico): permanentes con
+            # card.token_replace(game, src, card, player, batch) -> (card, player) y
+            # card.token_plus(game, src, perm, batch) (fichas adicionales tras crearla)
+            if getattr(card, "_not_created", False):
+                card._not_created = False        # copia de hechizo de permanente: no se "crea"
+            else:
+                card, player, _tok_post = self._token_replacements(card, player)
+        # "<X> enter(s) as a copy of …" (reemplazo de entrada, genérico):
+        # card.enter_replace(game, src, card, player, is_token) -> carta nueva o None
+        for _pl in list(self.players):
+            for _src in list(_pl.battlefield):
+                _er = getattr(_src.card, "enter_replace", None)
+                if _er is not None and not _src.abilities_off():
+                    _nc = _er(self, _src, card, player, is_token)
+                    if _nc is not None:
+                        card = _nc
         perm = Permanent(card, player, is_token=is_token)
+        if is_token:
+            perm._tok_owner = player             # dueño de la ficha: quien la creó
         perm.game = self
         # Blind Obedience: artefactos y criaturas de los rivales entran girados
         if ({"artifact", "creature"} & set(card.types)) and any(
@@ -2826,6 +2858,7 @@ class Game:
         if _xc:                                  # "enters with that many additional +1/+1 counters"
             for _k, _n in _xc.items():
                 perm.counters[_k] = perm.counters.get(_k, 0) + _n
+        perm._entered_tapped = perm.tapped       # "enters untapped" (estado al entrar)
         player.battlefield.append(perm)
         if getattr(card, "prevent_static", None):
             self._prev_static_on = True
@@ -2949,7 +2982,43 @@ class Game:
                 source=w, label=f"perm_enters:{w.name}", kind="trigger"))
         if card.is_land():
             self.emit("landfall", player=player)
+        for _src, _fn, _b in (_tok_post or ()):
+            if _src in _src.controller.battlefield:
+                self._run_fx("token_plus", lambda _f=_fn, _s=_src, _bb=_b: _f(self, _s, perm, _bb))
         return perm
+
+    def _token_replacements(self, card, player):
+        """Aplica los reemplazos de creación de fichas de los permanentes en juego.
+        Devuelve (card, player, post) con `post` = [(src, token_plus, lote)]. Un
+        reemplazo no se aplica a las fichas que él mismo agrega (regla 614.5)."""
+        batch = getattr(self, "_tok_batch_force", None) or (
+            self.turn, getattr(self, "_res_seq", 0), getattr(self, "_tok_batch", 0))
+        skip = getattr(self, "_tok_repl_skip", None) or ()
+        post = []
+        # "each token that would be created under an opponent's control this turn is
+        # created under your control instead" (efecto de un solo turno)
+        for _ben, _t in list(getattr(self, "token_redirects", None) or ()):
+            if _t == self.turn and not _ben.lost and player is not _ben and player in self.opponents(_ben):
+                player = _ben
+        for _pl in list(self.players):
+            for src in list(_pl.battlefield):
+                if id(src) in skip or src.abilities_off():
+                    continue
+                rf = getattr(src.card, "token_replace", None)
+                if rf is not None:
+                    try:
+                        res = rf(self, src, card, player, batch)
+                    except Exception:  # noqa: BLE001
+                        res = None
+                    if res:
+                        card, player = res
+        for src in list(player.battlefield):
+            if id(src) in skip or src.abilities_off():
+                continue
+            pf = getattr(src.card, "token_plus", None)
+            if pf is not None:
+                post.append((src, pf, batch))
+        return card, player, post
 
     def destroy(self, perm: Permanent, reason: str = ""):
         """Respeta indestructible y umbra armor."""
@@ -3237,6 +3306,8 @@ class Game:
             if not perm.is_token:
                 ctrl._cr_card_gy_turn = self.turn
             self.death_turn = self.turn       # morbid: murió una criatura este turno
+            perm._attached_lki = [s_ for pl_ in self.players for s_ in pl_.battlefield
+                                  if getattr(s_, "enchanting", None) is perm]   # auras/equipos al morir
             self.emit("death", player=ctrl, perm=perm)
             # "when enchanted creature dies, …" de las auras anexadas (mirando atrás)
             for pl in self.players:
@@ -4069,8 +4140,10 @@ class Game:
                 by_name = {}
                 if any(getattr(x.card, "no_legend_rule", False) and not x.abilities_off() for x in p.battlefield):
                     continue                     # "the legend rule doesn't apply to permanents you control"
+                _nlt = any(getattr(x.card, "no_legend_rule_tokens", False) and not x.abilities_off()
+                           for x in p.battlefield)   # "the legend rule doesn't apply to tokens you control"
                 for perm in list(p.battlefield):
-                    if perm.card.is_legendary():
+                    if perm.card.is_legendary() and not (_nlt and perm.is_token):
                         by_name.setdefault(perm.name, []).append(perm)
                 for _name, dupes in by_name.items():
                     if len(dupes) < 2:
@@ -4932,6 +5005,9 @@ class Game:
                     card._shuffle_after_cast = False
                     player.library.append(card)
                     g.rng.shuffle(player.library)
+                elif getattr(card, "_hand_after_cast", False):      # "return ~ to its owner's hand"
+                    card._hand_after_cast = False
+                    player.hand.append(card)
                 # Buyback: vuelve a la mano en vez de al cementerio.
                 elif buyback_used:
                     player.hand.append(card)
@@ -4971,7 +5047,7 @@ class Game:
         ct = getattr(card, "cast_trigger", None)
         if ct is not None:
             self.stack.append(StackObject(
-                player, (lambda g, _e=ct, _p=player: _e(g, _p)),
+                player, (lambda g, _e=ct, _p=player, _c=card: (setattr(g, "_cast_trig_card", _c), _e(g, _p))),
                 source=card, label=f"cast-self:{card.name}", kind="trigger"))
             self.note_ability(card, "al lanzarlo", controller=player)
         # disparos "cuando lanzás un hechizo" DESPUÉS de apilar el hechizo: quedan
@@ -5120,6 +5196,14 @@ class Game:
             self.note_ability(perm.card, label, controller=perm.controller)
         # "whenever ENCHANTED/EQUIPPED creature blocks / is dealt damage / becomes
         # tapped …": el disparo vive en el aura/equipo anexado (clave "ench_<key>")
+        if key == "becomes_tapped":
+            # "whenever a <tipo> you control becomes tapped" (vive en otro permanente)
+            for src in list(perm.controller.battlefield):
+                acb = (src.card.triggers or {}).get("ally_becomes_tapped")
+                if acb is not None and not src.abilities_off():
+                    self.stack.append(StackObject(
+                        src.controller, (lambda g, _cb=acb, _s=src, _p=perm: g._run_trigger(_cb, _s, {"subject": _p})),
+                        source=src, label=f"ally_becomes_tapped:{src.name}", kind="trigger", perm=src))
         if key in ("blocks", "becomes_blocked", "dealt_damage", "becomes_tapped"):
             for src in self.all_permanents():
                 if getattr(src, "enchanting", None) is not perm or src.abilities_off():
@@ -5447,6 +5531,7 @@ class Game:
             _f = getattr(_src.card, "ability_cost_paid", None)
             if _f is not None:
                 _f(self, _src, ctrl, perm, ab)
+        _dep0 = self._dep_seq                    # sacrificios del coste (no los de maná)
         for tv in tap_victims:
             tv.tapped = True
         if _xsrc is not None:
@@ -5532,6 +5617,22 @@ class Game:
             label=f"ability:{perm.name}:{ab.get('label', '')}", kind="ability",
             perm=perm, is_copy_ability=is_copy))
         obj = self.stack[-1]
+        # "whenever you activate an ability …" (dueño del permanente que observa) y
+        # "whenever an ability of equipped creature is activated" (equipo anexado):
+        # el disparo recibe la habilidad, su objeto en la pila y lo pagado
+        _wat = [(src, "you_activated") for src in ctrl.battlefield] + \
+            [(src, "ench_activated") for pl in self.players for src in pl.battlefield
+             if getattr(src, "enchanting", None) is perm]
+        _wat = [(src, k, (src.card.triggers or {}).get(k)) for src, k in _wat]
+        _wat = [w for w in _wat if w[2] is not None and not w[0].abilities_off()]
+        if _wat:
+            _info = {"subject": perm, "ability": ab, "obj": obj, "activator": ctrl,
+                     "sacrificed": sum(1 for d in self.departures if d["seq"] > _dep0 and d["kind"] == "sacrificed"),
+                     "life_paid": (pay_life or 0) + (_phy_life or 0)}
+            for src, _k, cb in _wat:
+                self.stack.append(StackObject(
+                    src.controller, (lambda g, _cb=cb, _s=src, _kw=dict(_info): g._run_trigger(_cb, _s, _kw)),
+                    source=src, label=f"{_k}:{src.name}", kind="trigger", perm=src))
         # Harsh Mentor / Avalanche of Sector 7: "whenever an opponent activates an ability of …"
         if any((pm.card.triggers or {}).get("opp_activated") for pl in self.players if pl is not ctrl
                for pm in pl.battlefield):
@@ -5593,20 +5694,33 @@ class Game:
             out[mi] = mine
         return out
 
-    def copy_spell_on_stack(self, obj, controller=None):
+    # gancho opcional (lo instala la capa de efectos): fn(game, ctrl, copy_obj) para
+    # "you may choose new targets for the copy"
+    copy_retarget = None
+
+    def copy_spell_on_stack(self, obj, controller=None, mod=None, retarget=False):
         """Pone en la pila una COPIA del hechizo `obj` (StackObject). La copia se
         resuelve con el mismo efecto y objetivos y luego deja de existir (no va a
-        ninguna zona). Cubre Fork / Twincast / Reverberate."""
+        ninguna zona). Cubre Fork / Twincast / Reverberate. La copia de un hechizo
+        de PERMANENTE se vuelve una ficha al resolverse (regla 707.10); `mod(card)`
+        aplica las excepciones de la copia ("except it isn't legendary").
+        `retarget`: quien copia puede elegir nuevos objetivos. Devuelve la copia."""
         src = getattr(obj, "source", None)
         if src is None or getattr(src, "uncopyable", False):
-            return
+            return None
         ctrl = controller or obj.controller
         tgts = list(getattr(obj, "targets", None) or [])
         picks = list(getattr(obj, "chosen_modes", None) or [])
+        _perm_types = {"creature", "artifact", "enchantment", "planeswalker", "land", "battle"}
+
+        _hold = {}
 
         def _resolve(g, _src=src, _ctrl=ctrl, _tgts=tgts, _picks=picks):
             prev_x = g.spell_x
             g.spell_x = getattr(_src, "_cast_x", 0) or 0     # la copia conserva X
+            _co = _hold.get("o")
+            if _co is not None:
+                _tgts = list(_co.targets or [])        # objetivos (nuevos) de la copia
             try:
                 _resolve_copy(g, _src, _ctrl, _tgts, _picks)
             finally:
@@ -5614,6 +5728,15 @@ class Game:
 
         def _resolve_copy(g, _src, _ctrl, _tgts, _picks):
             g.note_ability(_src, "copia del hechizo se resuelve", controller=_ctrl)
+            if set(getattr(_src, "types", ()) or ()) & _perm_types:
+                c2 = copy.deepcopy(getattr(_src, "_real", None) or _src)
+                c2._resolving_cast = False
+                c2._not_created = True          # se vuelve ficha: no es "crear" (dobladores no aplican)
+                if mod is not None:
+                    mod(c2)
+                g.move_to_battlefield(c2, _ctrl, is_token=True)
+                g.log(f"la copia de {_src.name} entra como ficha")
+                return
             if getattr(_src, "modes", None):
                 # la copia reproduce los MISMOS modos que eligió el original
                 idxs = _picks if _picks else [0]
@@ -5629,9 +5752,26 @@ class Game:
                 g.log(f"copia de {_src.name} (efecto complejo: no se simula en detalle)")
             # una copia no se pone en ninguna zona: deja de existir al resolverse
 
-        self.stack.append(StackObject(ctrl, _resolve, source=src, targets=tgts,
-                                      label=f"copy:{src.name}"))
+        cp = StackObject(ctrl, _resolve, source=src, targets=tgts, label=f"copy:{src.name}")
+        _hold["o"] = cp
+        self.stack.append(cp)
         self.log(f"{ctrl.name} copia el hechizo {src.name}")
+        if retarget and tgts and Game.copy_retarget is not None:
+            Game.copy_retarget(self, ctrl, cp)
+        # "if you would copy a spell one or more times, instead copy it that many times
+        # plus an additional time" (una vez por efecto de copia: misma resolución)
+        _ex = sum(getattr(pm.card, "spell_copy_extra", 0) or 0 for pm in ctrl.battlefield
+                  if not pm.abilities_off())
+        _key = (self.turn, getattr(self, "_res_seq", 0), id(obj))
+        if _ex and not getattr(self, "_copy_extra_on", False) and getattr(self, "_copy_extra_key", None) != _key:
+            self._copy_extra_key = _key
+            self._copy_extra_on = True
+            try:
+                for _ in range(_ex):
+                    self.copy_spell_on_stack(obj, controller=ctrl, mod=mod, retarget=True)
+            finally:
+                self._copy_extra_on = False
+        return cp
 
     def copy_ability_on_stack(self, obj, controller=None):
         """Pone en la pila una COPIA de una habilidad `obj` (StackObject de tipo
@@ -5736,6 +5876,14 @@ class Game:
                 acts.append(_rma)
             elif kind == "put_counter_self":
                 acts.append(lambda _k=cls, _n=n: self.add_counters(perm, _k, _n))
+            elif kind == "untap_tapped":
+                # "Untap N tapped <tipo> you control" como coste (Halo Fountain)
+                pool = sorted([pm for pm in ctrl.battlefield if pm.tapped and pm is not perm and (
+                    pm.is_creature() if cls == "creature" else cls in pm.card.types)], key=lambda pm: -pm.power)
+                if len(pool) < n:
+                    return None
+                for v in pool[:n]:
+                    acts.append(lambda _v=v: setattr(_v, "tapped", False))
             elif kind == "hand_top":
                 if not ctrl.hand:
                     return None
@@ -5839,6 +5987,8 @@ class Game:
             k = getattr(pm.card, "cast_top", None)
             if not k or pm.abilities_off() or not self._top_ok(pm, p):
                 continue
+            if getattr(self, "_top_nohook", False) and getattr(pm.card, "top_play_hook", None):
+                continue
             if k == "any" or (k == "creature" and top.is_creature()) or (
                     k in top.types):
                 return top
@@ -5859,10 +6009,30 @@ class Game:
         except Exception:  # noqa: BLE001
             return False
 
+    def _top_hook_src(self, p: "Player", top, land=False):
+        """Permiso 'jugar desde la cima' con disparo/límite propio (card.top_play_hook):
+        se usa solo si ningún permiso sin límite cubre la carta."""
+        hooks = [pm for pm in p.battlefield if getattr(pm.card, "top_play_hook", None)
+                 and not pm.abilities_off() and self._top_ok(pm, p)]
+        if not hooks:
+            return None
+        if land:
+            plain = any(getattr(pm.card, "play_lands_top", False) and not getattr(pm.card, "top_play_hook", None)
+                        and self._top_ok(pm, p) for pm in p.battlefield)
+        else:
+            self._top_nohook = True
+            try:
+                plain = self.castable_from_top(p) is top
+            finally:
+                self._top_nohook = False
+        return None if plain else hooks[0]
+
     def cast_from_top(self, p: "Player") -> bool:
         top = self.castable_from_top(p)
         if top is None:
             return False
+        _hk = self._top_hook_src(p, top)
+        top._lib_cast = (self.turn, getattr(p, "spells_cast_turn", 0) + 1)   # "cast … from your library"
         p.library.pop()
         p.hand.append(top)
         ok = False
@@ -5874,6 +6044,8 @@ class Game:
                 p.library.append(top)
         if ok:
             self.log(f"{p.name} lanza {top.name} desde la cima de la biblioteca")
+            if _hk is not None:
+                _hk.card.top_play_hook(self, _hk, top)
         return ok
 
     def _static_cost_increase(self, player: "Player", card: Card) -> int:
@@ -6006,7 +6178,10 @@ class Game:
         elif card in player.graveyard:            # Crucible of Worlds / Ramunap
             player.graveyard.remove(card)
         elif player.library and player.library[-1] is card:   # Courser / Oracle of Mul Daya
+            _hk = self._top_hook_src(player, card, land=True)
             player.library.pop()
+            if _hk is not None:
+                _hk.card.top_play_hook(self, _hk, card)
         player.lands_played += 1
         self.log(f"{player.name} juega tierra {card.name}")
         self.table_event("land", player, card)
@@ -6585,7 +6760,7 @@ class Game:
         manifestada/encubierta (manifest/cloak)."""
         px = perm.card
         real = getattr(px, "_real", None)
-        if real is None or getattr(px, "_bestow", False):
+        if real is None or getattr(px, "_bestow", False) or getattr(px, "_fd_kind", "") == "copy":
             return None
         opts = [c for c in (getattr(real, "morph_cost", None),
                             getattr(real, "disguise_cost", None)) if c is not None]
@@ -8009,7 +8184,15 @@ class Game:
             self._cur_declared = None
         if declared:
             self._last_declared = list(declared)
-            self.emit("you_attack", player=p)    # "whenever you attack"
+            # "whenever you attack": se resuelve en el paso de declarar atacantes (las
+            # fichas "tapped and attacking" que crea se suman al combate)
+            self._cur_declared = declared
+            try:
+                self.emit("you_attack", player=p)
+                if self.stack:
+                    self.resolve_stack()
+            finally:
+                self._cur_declared = None
             self._curse_attack_triggers(p, declared)
         return declared
 
@@ -8419,6 +8602,18 @@ class Game:
         self.sba()
         self._combat_damage(declared, first_strike=False)
         self.sba()
+        # paso de fin de combate: efectos retrasados "at end of combat" (fn(game)) y
+        # disparos "at end of combat [on your turn]" (evento end_combat)
+        _eoc = getattr(self, "end_combat_fx", None)
+        if _eoc:
+            self.end_combat_fx = []
+            for _f in _eoc:
+                self._run_fx("end of combat", lambda _f=_f: _f(self))
+        if declared and any("end_combat" in (pm.card.triggers or {}) for pl in self.players for pm in pl.battlefield):
+            self.emit("end_combat", player=declared[0].controller)
+        if self.stack:
+            self.resolve_stack()
+            self.sba()
         for a in declared:
             a.attacking = None
             for b in a.blocked_by:
